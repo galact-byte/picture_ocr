@@ -14,6 +14,8 @@ interface ProjectListHeaderProps {
   onCreateProject: () => void;
   onOpenStorageSettings: () => void;
   onOpenPresetSettings: () => void;
+  onOpenUpdate?: () => void;
+  updateAvailable?: boolean;
 }
 
 const ProjectListHeader: React.FC<ProjectListHeaderProps> = ({
@@ -28,6 +30,8 @@ const ProjectListHeader: React.FC<ProjectListHeaderProps> = ({
   onCreateProject,
   onOpenStorageSettings,
   onOpenPresetSettings,
+  onOpenUpdate,
+  updateAvailable,
 }) => {
   const ghostButton = 'inline-flex h-11 min-w-11 items-center justify-center gap-2 rounded-[10px] border border-transparent bg-transparent px-3 text-sm font-medium text-[#556072] transition-all hover:bg-[#edf1f6] hover:text-[#1c2230] active:translate-y-px focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0d9488] disabled:cursor-not-allowed disabled:opacity-35';
 
@@ -72,6 +76,12 @@ const ProjectListHeader: React.FC<ProjectListHeaderProps> = ({
               </svg>
               删除选中{selectedCount > 0 ? ` ${selectedCount}` : ''}
             </button>}
+            {onOpenUpdate && <button type="button" onClick={onOpenUpdate} className={ghostButton} style={{ paddingInline: '10px' }} title={updateAvailable ? '发现新版本，点击查看更新' : '检查客户端更新'}>
+              <svg className="h-4 w-4 text-[#8a94a6]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12a9 9 0 0115.36-6.36L21 8m0-5v5h-5m5 4a9 9 0 01-15.36 6.36L3 16m5 0H3v5" />
+              </svg>
+              {updateAvailable ? '发现更新' : '检查更新'}
+            </button>}
             <button
               type="button"
               onClick={onOpenStorageSettings}
@@ -90,7 +100,12 @@ const ProjectListHeader: React.FC<ProjectListHeaderProps> = ({
               onClick={onOpenPresetSettings}
               className={ghostButton}
               title="模板预设"
-            >模板预设</button>
+            >
+              <svg className="h-4 w-4 text-[#8a94a6]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8l-5-5zm0 0v5h5" />
+              </svg>
+              模板预设
+            </button>
             <button
               type="button"
               onClick={onCreateProject}

@@ -1,0 +1,29 @@
+{
+  "id": "desktop-auto-update",
+  "name": "desktop-auto-update",
+  "title": "桌面客户端自动更新",
+  "description": "为 Windows 便携客户端增加检查、下载及安全应用更新，沿用现有 Gemini 界面样式与布局并保护未完成写入和用户数据。",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "galact",
+  "assignee": "galact",
+  "createdAt": "2026-11-30",
+  "completedAt": null,
+  "branch": "main",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "release_version": "0.14.0",
+    "phase": "3.4-finish"
+  }
+}

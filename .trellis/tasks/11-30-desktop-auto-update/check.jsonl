@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "全范围质量检查与真实验证"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "核对既有前端样式零改动"}
+{"file": ".trellis/spec/backend/lan-upload.md", "reason": "未完成写入与采集生命周期回归"}
+{"file": ".trellis/tasks/11-30-desktop-auto-update/design.md", "reason": "便携更新安全与失败回滚设计"}

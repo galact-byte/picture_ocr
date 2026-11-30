@@ -31,6 +31,10 @@ git diff --check
 
 修改后台/锁屏恢复、采集名称或相机入口时，另运行 `node scripts/verify-lan-upload-ui.mjs --lifecycle` 和 `node scripts/verify-lan-group-snapshot.mjs`。生命周期模式保留正式后台节流设置，用 CDP 冻结/解冻模拟暂停；Headless 解冻后可能仍为 hidden，手机恢复时显式用 focus emulation 模拟可见并断言 visibilityState。不能把页面内部 await 计时器当成测试监督器，冻结/节流场景从外部 CDP 查询条件。无浏览器能力或非安全上下文点击拍照应同步触发 capture input；权限拒绝人工回退、预览取消释放 tracks、相册取消不上传均需验证。原生系统相机与 OS 锁屏仍属真机验证边界。
 
+## 桌面更新回归
+
+修改首页更新入口、`useDesktopUpdater` 或更新弹窗时遵守 [Windows 便携客户端更新契约](../backend/desktop-updates.md)。先构建，再运行 `npm run verify:updates-ui`；正式生产 UI 配合受控桥验证五档宽度、Web 隐藏入口、原控件样式/顺序、键盘焦点、订阅和安装锁恢复。真实安装还必须跑 `npm run verify:updates-portable`；浏览器状态夹具与单独助手通过都不能替代打包生命周期证据。安装忙碌状态包括其他弹窗、进行中任务与未完成写入，首页卸载立即撤销就绪；不得为新入口改动既有全局样式或共享按钮类。跨宽度测量页头时等待字体、渲染帧和 `header.getAnimations({ subtree: true })` 的真实完成态；既有搜索框 `transition-all` 会过渡 `flex-basis`，固定等待 100ms 可能读到中间换行高度，不得据此改布局或放宽尺寸断言。
+
 ## 项目列表回归
 
 - `node scripts/verify-project-list-views.mjs` 通过 esbuild 执行真实 TypeScript 派生逻辑，不复制实现。

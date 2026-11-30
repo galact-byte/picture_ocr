@@ -40,10 +40,32 @@ npm run desktop:build
 推送匹配 `v*` 的标签后（v0.9.0 及更早版本以 `picture-ocr-v*` 标签发布在原仓库 galact-byte/Web），GitHub Actions 自动安装依赖、构建 Web 和 Windows 桌面版，并创建或更新 GitHub Release：
 
 - Web ZIP 包含 `dist/`、启动脚本、`README.md`、`RELEASE-NOTES.md` 和 `VERSION.txt`。
-- Windows 附件为桌面便携版 exe。
+- Windows 附件为桌面便携版 exe，并附 `picture-ocr-update.json` 更新清单。
 - Release 正文直接读取本次 `RELEASE-NOTES.md`，与 ZIP 内发布说明保持一致。
 
 用户授权发布后执行完整流程；推送 main 和标签后汇报，不等待或轮询 Actions 构建结果，由用户查看。
+
+## 桌面更新资产与验证
+
+更新源固定为 `galact-byte/picture_ocr` 的正式稳定 Release，不使用镜像。启动只检查一次；下载和重启安装均需用户主动操作。Web 不显示此入口，没有更新器的旧客户端须手动升级一次。
+
+工作流在构建 EXE 后执行 `node scripts/generate-update-manifest.cjs vX.Y.Z`，从实际文件生成版本、文件名、字节数和 SHA-256。标签必须与 `package.json` 版本一致；清单与 EXE 一起上传到 workflow artifact 和 Release，不能只上传新版 EXE。沿用 Web ZIP 和人工发布说明。
+
+```bash
+npm run verify:updates
+npm run build
+npm run verify:updates-ui
+npm run verify:updates-portable
+node scripts/verify-data-location-electron.mjs
+```
+
+- `verify:updates` 检查版本、固定源、下载/取消/损坏文件及安装门禁，并在 Windows 上真实执行 PowerShell 替换、锁等待、超时与回退。非 Windows 的助手测试会跳过，不构成 Windows 验证证据。
+- `verify:updates-ui` 自动启动隔离可见 Chrome 并操作实际构建页面，也可用 `node scripts/verify-updates-browser.mjs --existing=9720` 连接已有隔离浏览器；更新桥为测试夹具，布局与键盘检查不能代替真实桌面安装。
+- `verify:updates-portable` 在 `.trellis/.runtime/update-portable/` 打包并运行两个不同版本的隔离便携 EXE，复用本机 Electron，使用不压缩的测试夹具减少打包时间。经正式 main/preload 完成写入拦截、取消关窗恢复、下载校验、原位替换、重启及自选目录/项目/图片核对；测试传输不访问线上资产，生产入口没有测试 URL 或路径配置。
+
+安装只替换 `PORTABLE_EXECUTABLE_FILE`，不修改数据目录。助手经独立隐藏控制台启动，兼容 Windows PowerShell 5.1，并等待旧进程正常退出；不得改为 Electron 直接 detached 启动 PowerShell。旧 EXE 保留为 `.previous-*.exe`，明确替换/启动失败时恢复旧版；不能据此保证识别所有后续业务故障。结果位于 `%APPDATA%/picture-ocr-updates/last-result.json`，启动诊断位于其对应运行子目录的 `helper.log`。
+
+SHA-256 只用于完整性校验，不是代码签名。未实际发布并从正式资产升级前，不宣称线上跨版本更新已验证。
 
 ## 手动运行工作流
 

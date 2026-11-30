@@ -32,6 +32,8 @@ import StorageReminderBanner from './archive/StorageReminderBanner';
 import { useStorageReminder } from './archive/useStorageReminder';
 import { restoreProject } from '../utils/archive';
 import ProjectListHeader from './project-list/ProjectListHeader';
+import DesktopUpdateDialog from './project-list/DesktopUpdateDialog';
+import { useDesktopUpdater } from './project-list/useDesktopUpdater';
 import ProjectActions, { type ProjectListAction } from './project-list/ProjectActions';
 import { SYSTEM_CARD_GRID, LIST_ACTION_CLASS as actionButton, CARD_ACTION_CLASS as cardActionButton } from './project-list/projectListUi';
 import { splitProjectViews, filterGroups, filterSystems, filterGroupSystems, syncExpandedGroups, selectedVisibleSystems, listLocationKey, groupUpdatedAt, getSystemDisplayName, getGroupDisplayName, formatTime, type ProjectListLocation, type ProjectListViewState } from './project-list/projectListViews';
@@ -208,6 +210,11 @@ const ProjectList: React.FC<ProjectListProps> = ({ viewState, onViewStateChange,
     && (!dialogState || dialogState.mode === 'create-group')
     && !presetDialogOpen && !storageSettingsOpen && !archiveDialog && !importTargetId && !restoringSystem && !dialog && !batchExporting;
 
+  const desktopUpdate = useDesktopUpdater(loading || !loaded || !!loadError || saving || presetLoading || onboardingSaving || !!dialogState || onboardingVisible
+    || presetDialogOpen || storageSettingsOpen || !!archiveDialog || !!importTargetId || !!restoringSystem || !!dialog || batchExporting || !!compressingSystemId);
+  const updateInstallingRef = useRef(false);
+  useLayoutEffect(() => { updateInstallingRef.current = desktopUpdate.installing; }, [desktopUpdate.installing]);
+
   const closeProjectDialog = () => {
     if (saving || onboardingBusyRef.current) return;
     if (dialogState?.mode === 'create-group' || onboardingVisible) {
@@ -252,6 +259,7 @@ const ProjectList: React.FC<ProjectListProps> = ({ viewState, onViewStateChange,
   // 延迟启动让首屏列表先渲染完，逐项目事务 + 进度可续跑，中途关窗不会损坏数据。
   useEffect(() => {
     const timer = setTimeout(() => {
+      if (updateInstallingRef.current) return;
       void migrateInlineImages().then((report) => {
         if (report.migrated > 0) {
           showToast(`已优化 ${report.migrated} 个系统的图片存储，之后拍照保存会快很多。`, 'success');
@@ -782,8 +790,8 @@ const ProjectList: React.FC<ProjectListProps> = ({ viewState, onViewStateChange,
 
   return (
     <div className="min-h-screen craft-canvas">
-      <fieldset disabled={batchExporting} className="min-w-0">
-      <ProjectListHeader search={search} searchLabel={isGroupList ? '搜索项目或组内系统' : '搜索当前列表的系统'} showSelection={!isGroupList} selectedCount={selectedSystems.length} exportDisabled={compressingSystemId !== null || restoringSystem !== null} onExportSelected={handleExportSelected} onSearchChange={changeSearch} onDeleteSelected={handleDeleteSelectedProjects} onCreateProject={openCreateDialog} onOpenStorageSettings={() => setStorageSettingsOpen(true)} onOpenPresetSettings={() => { setPresetDialogOpen(true); void refreshPreset(); }} />
+      <fieldset disabled={batchExporting || desktopUpdate.installing} className="min-w-0">
+      <ProjectListHeader search={search} searchLabel={isGroupList ? '搜索项目或组内系统' : '搜索当前列表的系统'} showSelection={!isGroupList} selectedCount={selectedSystems.length} exportDisabled={compressingSystemId !== null || restoringSystem !== null} onExportSelected={handleExportSelected} onSearchChange={changeSearch} onDeleteSelected={handleDeleteSelectedProjects} onCreateProject={openCreateDialog} onOpenStorageSettings={() => setStorageSettingsOpen(true)} onOpenPresetSettings={() => { setPresetDialogOpen(true); void refreshPreset(); }} onOpenUpdate={desktopUpdate.enabled ? desktopUpdate.show : undefined} updateAvailable={desktopUpdate.state?.status === 'available' || desktopUpdate.state?.status === 'ready'} />
       <main className="mx-auto max-w-[1260px] px-4 py-5 sm:px-6">
         <h2 className="sr-only">项目管理中心</h2>
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -898,6 +906,7 @@ const ProjectList: React.FC<ProjectListProps> = ({ viewState, onViewStateChange,
       {archiveDialog && <ArchiveDialog groups={groups} initialSelectedIds={archiveDialog.initialSelectedIds} onClose={() => setArchiveDialog(null)} onArchived={() => { void refreshProjects(); reminder.recheck(); }} />}
       <input ref={restoreInputRef} type="file" accept=".zip,application/zip" className="hidden" data-restore-input onChange={(event) => void handleRestoreFile(event.target.files?.[0])} />
       {dialog}
+      {desktopUpdate.open && <DesktopUpdateDialog state={desktopUpdate.state} busy={desktopUpdate.busy} error={desktopUpdate.actionError} lastResult={desktopUpdate.lastResult} onClose={desktopUpdate.close} onAction={desktopUpdate.act} />}
     </div>
   );
 };

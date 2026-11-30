@@ -2,7 +2,7 @@
   "name": "picture_ocr",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "description": "证据采集工具",
   "author": "galact",
   "repository": {
@@ -16,6 +16,9 @@
     "prebuild": "node scripts/generate-pwa-icons.mjs",
     "build": "tsc -b && vite build && node scripts/generate-service-worker.mjs",
     "preview": "vite preview",
+    "verify:updates": "node --test scripts/verify-updates.cjs scripts/verify-update-manifest.cjs scripts/verify-update-helper.cjs",
+    "verify:updates-ui": "node scripts/verify-updates-browser.mjs",
+    "verify:updates-portable": "node scripts/verify-updates-portable.mjs",
     "verify:data-location": "node scripts/verify-data-location.cjs",
     "verify:storage-estimate": "node scripts/verify-storage-estimate.mjs",
     "verify:evidence-package": "node scripts/verify-evidence-package.mjs",
@@ -80,8 +83,14 @@
       "electron/icon.ico"
     ],
     "extraResources": [
-      { "from": "LICENSE", "to": "LICENSE" },
-      { "from": "NOTICE", "to": "NOTICE" }
+      {
+        "from": "LICENSE",
+        "to": "LICENSE"
+      },
+      {
+        "from": "NOTICE",
+        "to": "NOTICE"
+      }
     ],
     "win": {
       "icon": "electron/icon.ico",
@@ -99,7 +108,7 @@
       {
         "provider": "github",
         "owner": "galact-byte",
-        "repo": "Web"
+        "repo": "picture_ocr"
       }
     ]
   }

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, net } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -6,6 +6,9 @@ const { fileURLToPath } = require('node:url');
 const { createLanCollectorServer } = require('./lanServer.cjs');
 const dataLocation = require('./dataLocation.cjs');
 const { createArchiveFiles } = require('./archiveFiles.cjs');
+const { createUpdater, createElectronTransport, assertInstallGate } = require('./updater.cjs');
+const { prepareInstaller } = require('./updateInstaller.cjs');
+const crypto = require('node:crypto');
 
 // 必须在 app ready、任何 store 打开之前应用数据目录指针。
 dataLocation.init();
@@ -20,6 +23,47 @@ const pendingImageSaves = new Map();
 let pendingWriteCount = 0;
 let allowClose = false;
 let closeRequested = false;
+let updateInstalling = false;
+let updateCloseAuthorized = false;
+let updateHelper = null;
+let updateProbe = null;
+let lanStartCount = 0;
+const updateDirectory = path.join(app.getPath('appData'), 'picture-ocr-updates');
+const portableTarget = process.env.PORTABLE_EXECUTABLE_FILE;
+const updater = createUpdater({
+  version: app.getVersion(), directory: updateDirectory,
+  supported: process.platform === 'win32' && process.arch === 'x64' && app.isPackaged && !!portableTarget && path.isAbsolute(portableTarget) && path.resolve(portableTarget) !== path.resolve(process.execPath),
+  transport: createElectronTransport(net),
+  onState: state => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('updates:state', state); },
+});
+
+function guardUpdateSender(event) {
+  if (!isExpectedRenderer(event.sender) || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('只有主工作台顶层页面可操作更新。');
+}
+function isHome() {
+  try { return ['', '#', '#/'].includes(new URL(mainWindow.webContents.getURL()).hash); } catch { return false; }
+}
+function probeUpdateReadiness() {
+  if (updateProbe) return Promise.reject(new Error('正在确认更新安全状态。'));
+  return new Promise((resolve, reject) => {
+    const nonce = crypto.randomUUID();
+    const timer = setTimeout(() => { updateProbe = null; reject(new Error('工作台未能确认保存状态，请稍后重试。')); }, 3000);
+    updateProbe = { nonce, finish: ready => { clearTimeout(timer); updateProbe = null; resolve(ready); } };
+    mainWindow.webContents.send('updates:probe', nonce);
+  });
+}
+function checkUpdateGate(ready) {
+  if (!updateInstalling) throw new Error('安装已取消，请重试。');
+  assertInstallGate({ home: isHome(), ready, pendingWrites: pendingWriteCount, pendingImages: pendingImageSaves.size, lanActive: !!lanSession || lanStartCount > 0, shuttingDown: closeRequested });
+}
+async function cancelUpdateInstall(message) {
+  const helper = updateHelper;
+  updateHelper = null;
+  if (helper) await helper.cancel().catch(() => {});
+  updateInstalling = false;
+  updateCloseAuthorized = false;
+  updater.installFailed(message);
+}
 
 function isExpectedRenderer(sender) {
   if (sender !== mainWindow?.webContents) return false;
@@ -165,8 +209,19 @@ function createWindow() {
     if (!isAllowedNavigation(url)) event.preventDefault();
   });
   win.webContents.on('render-process-gone', () => { void stopLanSession(); });
+  win.webContents.on('will-prevent-unload', () => {
+    if (updateInstalling) void cancelUpdateInstall('关窗被取消，原程序保持运行，可重新安装更新。');
+  });
 
   win.on('close', (event) => {
+    if (updateInstalling) {
+      if (!updateCloseAuthorized) { event.preventDefault(); return; }
+      if (!updateHelper || pendingWriteCount !== 0 || pendingImageSaves.size !== 0 || lanSession || lanStartCount > 0) {
+        event.preventDefault();
+        void cancelUpdateInstall('保存状态发生变化，已取消安装。请保存完成后重试。');
+      }
+      return;
+    }
     if (allowClose || pendingWriteCount === 0) return;
     event.preventDefault();
     if (closeRequested) return; // 已在等待中，不重复弹框
@@ -235,6 +290,7 @@ ipcMain.on('lan:image-saved', (event, requestId, outcome) => {
 });
 ipcMain.handle('lan:start-session', async (event, snapshot, selectedAddress) => {
   if (!isExpectedRenderer(event.sender)) throw new Error('只有主工作台可启动局域网采集会话。');
+  if (updateInstalling) throw new Error('正在准备更新，暂不能启动采集。');
   const addresses = getLanIPv4Addresses();
   if (addresses.length === 0) throw new Error('未检测到可用的局域网 IPv4 地址。请连接同一 Wi-Fi 或启用电脑连接的手机热点后重试。');
   const ip = typeof selectedAddress === 'string' && addresses.some((entry) => entry.address === selectedAddress)
@@ -242,24 +298,27 @@ ipcMain.handle('lan:start-session', async (event, snapshot, selectedAddress) => 
     : addresses[0].address;
   const normalizedSnapshot = normalizeSnapshot(snapshot);
 
-  await stopLanSession();
-  const server = await createLanCollectorServer({
-    staticDir: path.join(__dirname, '..', 'dist'),
-    snapshot: normalizedSnapshot,
-    host: ip,
-    onImage: async (payload) => {
-      if (lanSession?.server !== server) throw new Error('采集会话已结束。');
-      // payload.projectId 已由服务端校验属于本会话某个系统，直接透传用于分流落库。
-      await requestImageSave({ ...payload });
-    },
-  });
-  const url = `http://${ip}:${server.port}/#/lan/${server.token}`;
-  const expiryTimer = setTimeout(() => {
-    if (lanSession?.server === server) void stopLanSession();
-  }, 2 * 60 * 60 * 1000);
-  expiryTimer.unref();
-  lanSession = { server, url, expiryTimer, groupId: normalizedSnapshot.groupId };
-  return getLanStatus();
+  lanStartCount += 1;
+  try {
+    await stopLanSession();
+    const server = await createLanCollectorServer({
+      staticDir: path.join(__dirname, '..', 'dist'),
+      snapshot: normalizedSnapshot,
+      host: ip,
+      onImage: async (payload) => {
+        if (lanSession?.server !== server) throw new Error('采集会话已结束。');
+        // payload.projectId 已由服务端校验属于本会话某个系统，直接透传用于分流落库。
+        await requestImageSave({ ...payload });
+      },
+    });
+    const url = `http://${ip}:${server.port}/#/lan/${server.token}`;
+    const expiryTimer = setTimeout(() => {
+      if (lanSession?.server === server) void stopLanSession();
+    }, 2 * 60 * 60 * 1000);
+    expiryTimer.unref();
+    lanSession = { server, url, expiryTimer, groupId: normalizedSnapshot.groupId };
+    return getLanStatus();
+  } finally { lanStartCount -= 1; }
 });
 
 ipcMain.on('writes:pending', (event, pending) => {
@@ -279,10 +338,12 @@ ipcMain.handle('data:get-location', (event) => {
 });
 ipcMain.handle('data:choose-location', async (event) => {
   if (!isExpectedRenderer(event.sender)) throw new Error('只有主工作台可更改数据存储位置。');
+  if (updateInstalling) throw new Error('正在准备更新，暂不能更改数据目录。');
   return dataLocation.chooseLocation(mainWindow);
 });
 ipcMain.handle('data:reset-location', (event) => {
   if (!isExpectedRenderer(event.sender)) throw new Error('只有主工作台可恢复默认数据存储位置。');
+  if (updateInstalling) throw new Error('正在准备更新，暂不能更改数据目录。');
   return dataLocation.resetLocation();
 });
 ipcMain.handle('data:delete-backup', (event) => {
@@ -309,6 +370,7 @@ ipcMain.handle('archive:disk-free', (event) => { guardArchive(event); return arc
 
 ipcMain.handle('data:relaunch', (event) => {
   if (!isExpectedRenderer(event.sender)) throw new Error('只有主工作台可重启应用。');
+  if (updateInstalling) throw new Error('正在准备更新，不能并发重启。');
   // electron-builder portable 运行在临时解压目录，process.execPath 指向临时 exe；
   // app.exit 后 portable 启动器会清理该临时目录，直接 relaunch 会“关了不再打开”。
   // 有 PORTABLE_EXECUTABLE_FILE 时改用真实便携 exe 重启（args 置空，避免转发指向临时目录的旧参数）。
@@ -316,6 +378,44 @@ ipcMain.handle('data:relaunch', (event) => {
   if (portableExe) app.relaunch({ execPath: portableExe, args: [] });
   else app.relaunch();
   app.exit(0);
+});
+
+ipcMain.handle('updates:get-state', event => { guardUpdateSender(event); return updater.getState(); });
+ipcMain.handle('updates:check', event => { guardUpdateSender(event); return updater.check(); });
+ipcMain.handle('updates:download', event => { guardUpdateSender(event); return updater.download(); });
+ipcMain.handle('updates:cancel', event => { guardUpdateSender(event); updater.cancel(); });
+ipcMain.on('updates:probe-result', (event, nonce, ready) => {
+  try { guardUpdateSender(event); } catch { return; }
+  if (updateProbe?.nonce === nonce) updateProbe.finish(ready === true);
+});
+ipcMain.handle('updates:last-result', async event => {
+  guardUpdateSender(event);
+  try {
+    const result = JSON.parse(await fs.promises.readFile(path.join(updateDirectory, 'last-result.json'), 'utf8'));
+    const messages = { success: '上次更新已启动新版，旧版 EXE 已保留。', 'rolled-back': '上次更新启动失败，已恢复旧版。', failed: '上次更新未能替换程序，原 EXE 保持不变。', 'rollback-failed': '上次更新回退未完成，请查看更新日志并手动恢复旧版 EXE。' };
+    return typeof messages[result.status] === 'string' ? { message: messages[result.status], time: String(result.time), logPath: path.join(updateDirectory, 'last-result.json') } : null;
+  } catch { return null; }
+});
+ipcMain.handle('updates:install', async event => {
+  guardUpdateSender(event);
+  if (updateInstalling) return;
+  if (updater.getState().status !== 'ready') throw new Error('请先下载并校验更新。');
+  // 在首个 await 前锁定宿主入口；两次即时询问渲染端，不依赖过期的按钮状态。
+  updateInstalling = true;
+  try {
+    checkUpdateGate(await probeUpdateReadiness());
+    updater.installing();
+    updateHelper = await prepareInstaller({ target: portableTarget, downloaded: updater.getDownloadedFile(), manifest: updater.getManifest(), directory: updateDirectory });
+    checkUpdateGate(await probeUpdateReadiness());
+    await updateHelper.commit();
+    checkUpdateGate(await probeUpdateReadiness());
+    // 正常关窗仍执行未完成写入门禁；不走 app.exit 或“仍然退出”。
+    updateCloseAuthorized = true;
+    mainWindow.close();
+  } catch (error) {
+    await cancelUpdateInstall(error instanceof Error ? error.message : '更新准备失败，请重试。');
+    throw error;
+  }
 });
 
 app.whenReady().then(async () => {
@@ -330,6 +430,7 @@ app.whenReady().then(async () => {
     return;
   }
   mainWindow = createWindow();
+  mainWindow.webContents.once('did-finish-load', () => { void updater.check(); });
   // 备份过期清理放后台，不阻塞启动。
   setTimeout(() => dataLocation.cleanupExpiredBackup(), 3000);
 
@@ -338,7 +439,7 @@ app.whenReady().then(async () => {
   });
 });
 
-app.on('before-quit', () => { void stopLanSession(); });
+app.on('before-quit', () => { updater.cancel(); void stopLanSession(); });
 app.on('window-all-closed', () => {
   void stopLanSession();
   if (process.platform !== 'darwin') app.quit();

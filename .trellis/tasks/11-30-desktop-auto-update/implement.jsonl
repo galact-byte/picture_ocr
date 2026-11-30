@@ -1,0 +1,9 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端规范入口及修改前检查"}
+{"file": ".trellis/spec/backend/index.md", "reason": "Electron 宿主范围"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "组件复用、样式和可访问性"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "异步订阅生命周期"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "IPC 外部输入边界"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "验证命令与错误反馈"}
+{"file": ".trellis/spec/backend/lan-upload.md", "reason": "保存回执与 LAN 会话退出门禁"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "发布、主进程、桥与视图契约"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "优先复用现有实现"}

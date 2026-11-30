@@ -1,5 +1,38 @@
 # 修改记录 — Picture OCR
 
+## 2026-11-30 — v0.14.0 Windows 便携客户端应用内更新
+
+### 背景与目标
+- 新增启动检查、手动检查、下载进度、取消、稍后安装与重启安装；来源固定为项目正式稳定 Release。首页只在存储设置前追加现有样式的更新入口，对话框沿用现有组件样式。
+
+### 影响与兼容性
+- 仅更新 Windows x64 portable 的原位置、原文件名 EXE，保留旧版备份；安装门禁复用照片写入保护，并阻止活动采集与并发数据目录修改，不改变数据库、图片或数据目录协议。
+- Web 不显示更新入口；没有更新器的旧客户端须手动升级一次。根包与锁文件同步到 `0.14.0`，发布说明记录相对 `v0.13.1` 的用户可见变化。
+- Release 增加由真实 EXE 生成的版本/大小/SHA-256 清单，和 EXE/Web ZIP 一起上传，保留人工发布说明；打包仓库由 `Web` 修正为 `picture_ocr`。
+
+### 文件与实现
+| 操作 | 路径 | 说明 |
+| --- | --- | --- |
+| 新增 | `electron/updater.cjs`、`electron/updateInstaller.cjs`、`electron/update-helper.ps1`、`electron/update-launcher.ps1` | 固定源、流式校验、状态机、同目录暂存、独立助手、原位替换与明确失败回退。 |
+| 修改 | `electron/main.cjs`、`electron/preload.cjs`、`src/vite-env.d.ts` | 可信 IPC、有类型桥、即时首页就绪询问、写入/LAN/退出门禁及取消关窗后的恢复。 |
+| 新增/修改 | `src/components/project-list/`、`src/components/ProjectList.tsx` | 追加更新入口、hook 和弹窗、安装期间禁用操作；更新与模板预设采用同款线性图标。仅收窄新增更新按钮的左右内边距，保留原控件样式与共享布局。 |
+| 新增/修改 | `scripts/verify-updates*`、`scripts/verify-update-*`、`scripts/update-portable-host.cjs`、`scripts/generate-update-manifest.cjs`、`package.json`、`.github/workflows/release.yml` | 行为、浏览器、真实 PowerShell/portable 验证与清单发布。 |
+| 修改 | `scripts/verify-data-location-electron.mjs` | 目录重连验证逐值比对项目内容，单独校验更新时间不倒退；未改动 HEAD 基线同样复现打开系统自动保存推进 `updatedAt`。 |
+| 修改/新增 | `README.md`、`docs/user-guide.md`、`docs/releasing.md`、`RELEASE-NOTES.md`、`.trellis/spec/backend/desktop-updates.md` 及规范索引 | 用户更新说明、发布操作与跨层可执行契约。 |
+
+### 验证
+- `npm run verify:updates`：20/20，无跳过；含真实 Windows PowerShell 5.1 特殊字符路径、校验失败、父进程未退、未授权退出、独占锁和启动回退。
+- `npm run verify:updates-portable`：真实打包 `0.13.1 → 0.13.2`，经正式 IPC 下载/校验/替换/重启，覆盖写入拦截与取消关窗后重试；自选目录指针、原项目、图片和旧 EXE 字节核对通过。网络为隔离传输。
+- `npm run build`（含类型检查）、PWA、目录与真实 Electron 重连、pending-writes、LAN 宿主/恢复/时限、图片、归档与数据包相关检查通过。
+- 实际生产页面在可见 Chrome 检查两种首页视图与 375/768/1024/1280/1440px，原按钮样式/尺寸/顺序一致，桌面宽度 Header 高度不变；下载、取消、错误重试、重复点击、安装锁恢复、真实 Escape/Tab 与焦点恢复通过，截图在 `.trellis/.runtime/update-ui/`。
+- 双端项目列表、真实 PS/Electron LAN 上传及生命周期浏览器回归通过，覆盖备份/导入、键盘下载、真实图片落库、冻结恢复及迟到回执。
+- 在 `0.14.0` 发布源码上再次完成 34 条发布验证命令及检查项 Pointer 拖拽回归，全部通过；正式便携 EXE 打包成功，本地更新清单的大小和 SHA-256 与实际 EXE 一致，包内更新器及 PowerShell 脚本已核对。
+
+### 已知限制
+- 本机正式 Electron 网络请求曾返回 GitHub HTTP 403，客户端如实进入错误状态；未验证正式资产的线上跨版本更新。本地真实 portable 生命周期使用隔离传输，不等同于线上更新验证。
+- SHA-256 不等价于代码签名；助手只检测明确启动失败，不能保证识别所有后续业务异常。构建保留主 chunk 超过 500kB 的警告。
+- 本轮为实现自检，无独立检查子代理证据；使用隔离数据，未验证真实手机 OS 锁屏/回收、企业策略及不同杀毒软件环境。
+
 ## 2026-11-25 — v0.13.1 应用图标与桌面启动
 
 - 统一 SVG 应用标识、PWA PNG、浏览器 favicon 与 Windows 多尺寸 ICO；首页和工作台复用 `AppLogo`，窗口图标随 Electron 包解出为真实文件。

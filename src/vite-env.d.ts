@@ -85,7 +85,28 @@ interface DiskFreeInfo {
   totalBytes: number;
 }
 
+interface DesktopUpdateState {
+  status: 'idle' | 'unsupported' | 'checking' | 'current' | 'available' | 'downloading' | 'ready' | 'installing' | 'error';
+  currentVersion: string;
+  version?: string;
+  message: string;
+  size?: number;
+  transferred?: number;
+}
+
+interface DesktopUpdaterBridge {
+  getState: () => Promise<DesktopUpdateState>;
+  check: () => Promise<DesktopUpdateState>;
+  download: () => Promise<DesktopUpdateState>;
+  cancel: () => Promise<void>;
+  install: () => Promise<void>;
+  lastResult: () => Promise<{ message: string; time: string; logPath: string } | null>;
+  onState: (listener: (state: DesktopUpdateState) => void) => () => void;
+  onReadinessRequest: (listener: () => boolean) => () => void;
+}
+
 interface Window {
+  evidenceUpdater?: DesktopUpdaterBridge;
   evidenceArchive?: {
     chooseDirectory: () => Promise<ArchiveDirectoryChoice | null>;
     exists: (targetId: string, name: string) => Promise<boolean>;

@@ -46,6 +46,13 @@ const assertData = (report, rendered = true) => {
     assert.equal(report.renderedImage, true, '打开原系统后图片必须实际显示');
   }
 };
+const assertProjectContent = (before, after) => {
+  // 打开系统沿用既有自动保存，会推进 updatedAt；其余字段必须逐值保留。
+  const { updatedAt: beforeTime, ...beforeContent } = before;
+  const { updatedAt: afterTime, ...afterContent } = after;
+  assert.deepEqual(afterContent, beforeContent);
+  assert.ok(Number.isFinite(afterTime) && afterTime >= beforeTime, '更新时间不得倒退');
+};
 try {
   // 在真正的 file:// origin 中种库，退出后才重命名，避免占用文件复制。
   config({});
@@ -67,14 +74,14 @@ try {
   assert.ok(!existsSync(original));
   console.log('PASS 真实重命名恢复：正式 main/preload 读取原项目、摘要和图片并解码');
   const normal = await run('read'); assertData(normal); assert.equal(normal.events.length, 0);
-  assert.deepEqual(normal.project, recovered.project); assert.equal(normal.data, recovered.data);
+  assertProjectContent(recovered.project, normal.project); assert.equal(normal.data, recovered.data);
   console.log('PASS 再次启动使用持久指针，数据内容保持一致');
   // 模拟旧版已创建有效但空的数据库目录：从存储设置 IPC 选择真实目录。
   config({});
   const selected = await run('choose');
   assert.equal(selected.project, null); assert.equal(selected.selection.mode, 'connect');
   const connected = await run('read'); assertData(connected);
-  assert.deepEqual(connected.project, recovered.project); assert.equal(connected.data, recovered.data);
+  assertProjectContent(recovered.project, connected.project); assert.equal(connected.data, recovered.data);
   assert.equal(connected.location.current, renamed);
   assert.ok(!existsSync(path.join(renamed, '证据采集数据')));
   console.log('PASS 已建空库通过正式 IPC 重连原目录，不合并、不创建嵌套目录');

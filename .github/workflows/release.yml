@@ -76,6 +76,13 @@ jobs:
         shell: bash
         run: npm run desktop:clean && npx electron-builder --win --publish never
 
+      - name: Generate desktop update manifest
+        working-directory: ${{ env.APP_DIR }}
+        shell: bash
+        env:
+          RELEASE_TAG_INPUT: ${{ inputs.release_tag }}
+        run: node scripts/generate-update-manifest.cjs "${RELEASE_TAG_INPUT:-$GITHUB_REF_NAME}"
+
       - name: Package release zip
         id: package
         working-directory: ${{ env.APP_DIR }}
@@ -140,6 +147,7 @@ jobs:
           path: |
             ${{ steps.package.outputs.zip_path }}
             ${{ env.APP_DIR }}/desktop-dist/*.exe
+            ${{ env.APP_DIR }}/desktop-dist/picture-ocr-update.json
           if-no-files-found: error
 
       - name: Create or update GitHub Release
@@ -162,13 +170,14 @@ jobs:
             exit 1
           fi
 
-          release_files=("$ZIP_PATH")
+          test -s "$DESKTOP_DIST/picture-ocr-update.json"
+          release_files=("$ZIP_PATH" "$DESKTOP_DIST/picture-ocr-update.json")
           while IFS= read -r -d '' file; do
             release_files+=("$file")
           # 只发布安装包，排除 builder-debug.yml 等构建调试文件
           done < <(find "$DESKTOP_DIST" -maxdepth 1 -type f -name '*.exe' -print0)
 
-          if [ "${#release_files[@]}" -lt 2 ]; then
+          if [ "${#release_files[@]}" -lt 3 ]; then
             echo "未找到桌面版 exe：$DESKTOP_DIST" >&2
             exit 1
           fi

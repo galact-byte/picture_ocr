@@ -1,5 +1,24 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+contextBridge.exposeInMainWorld('evidenceUpdater', {
+  getState: () => ipcRenderer.invoke('updates:get-state'),
+  check: () => ipcRenderer.invoke('updates:check'),
+  download: () => ipcRenderer.invoke('updates:download'),
+  cancel: () => ipcRenderer.invoke('updates:cancel'),
+  install: () => ipcRenderer.invoke('updates:install'),
+  lastResult: () => ipcRenderer.invoke('updates:last-result'),
+  onState: listener => {
+    const wrapped = (_event, state) => listener(state);
+    ipcRenderer.on('updates:state', wrapped);
+    return () => ipcRenderer.removeListener('updates:state', wrapped);
+  },
+  onReadinessRequest: listener => {
+    const wrapped = (_event, nonce) => ipcRenderer.send('updates:probe-result', nonce, listener() === true);
+    ipcRenderer.on('updates:probe', wrapped);
+    return () => ipcRenderer.removeListener('updates:probe', wrapped);
+  },
+});
+
 contextBridge.exposeInMainWorld('evidenceLan', {
   startSession: (snapshot, selectedAddress) => ipcRenderer.invoke('lan:start-session', snapshot, selectedAddress),
   stopSession: () => ipcRenderer.invoke('lan:stop-session'),
