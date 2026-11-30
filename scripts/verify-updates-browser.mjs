@@ -56,8 +56,8 @@ try {
   await client.send('Page.enable'); await client.send('Page.bringToFront'); await client.send('Emulation.setFocusEmulationEnabled',{enabled:true});
   await client.send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
   await client.send('Page.reload',{ignoreCache:true}); await wait('!!document.querySelector("nav button")');
-  assert.equal(await evaluate('!!window.evidenceUpdater'),false);
-  assert.equal(await evaluate(`Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='检查更新')`),false);
+  await wait(`window.evidenceUpdater?.getState().then(s=>s.host==='hosted-web' && s.status==='current')`);
+  assert.equal(await evaluate(`Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='检查更新')`),true);
   for(const view of ['多系统项目','独立系统']) {
     await wait(`Array.from(document.querySelectorAll('nav button')).some(b=>b.textContent.trim().startsWith(${JSON.stringify(view)}))`);
     await evaluate(`Array.from(document.querySelectorAll('nav button')).find(b=>b.textContent.trim().startsWith(${JSON.stringify(view)})).click()`);await delay(100);
@@ -66,7 +66,7 @@ try {
       const baseline=await evaluate(measure);assert.equal(baseline.scrollWidth,baseline.width);baselines.set(view+width,baseline);
     }
   }
-  report.push('Web 无桌面桥时不出现更新入口，375/768/1024/1280/1440 五个视口、两种首页视图无横向溢出');
+  report.push('静态 Web 入口可检查当前部署版本，375/768/1024/1280/1440 五个视口、两种首页视图无横向溢出');
   injection=await client.send('Page.addScriptToEvaluateOnNewDocument',{source:fixture});
   await client.send('Page.reload',{ignoreCache:true});await wait('!!window.updateQA && updateQA.count()===1');
   for(const view of ['多系统项目','独立系统']) {
@@ -96,7 +96,7 @@ try {
       await capture(`header-${view==='多系统项目'?'groups':'independent'}-${width}.png`);
     }
   }
-  report.push('桌面桥测试桩：375/768/1024/1280/1440，两种首页视图，无横向溢出；原控件样式、尺寸和相对顺序一致，1024px 起 Header 高度与无入口基线一致');
+  report.push('桌面桥测试桩：375/768/1024/1280/1440，两种首页视图，无横向溢出；原控件样式、尺寸和相对顺序一致，1024px 起 Header 高度与 Web 端一致');
   await setViewport(1280);
   await evaluate(`(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='检查更新');b.focus();b.click()})()`);await wait('!!document.querySelector("[data-desktop-update-dialog]")');
   assert.match(await evaluate('document.querySelector("[data-desktop-update-dialog]").textContent'),/最新稳定版/);

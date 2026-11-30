@@ -86,6 +86,7 @@ interface DiskFreeInfo {
 }
 
 interface DesktopUpdateState {
+  host?: 'local-web' | 'hosted-web';
   status: 'idle' | 'unsupported' | 'checking' | 'current' | 'available' | 'downloading' | 'ready' | 'installing' | 'error';
   currentVersion: string;
   version?: string;

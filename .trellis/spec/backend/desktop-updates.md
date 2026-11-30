@@ -1,8 +1,8 @@
-# Windows 便携客户端更新契约
+# Windows 便携客户端与本地 Web 更新契约
 
 ## 1. 范围与触发
 
-修改 `electron/updater.cjs`、`updateInstaller.cjs`、两个更新 PowerShell 脚本、main/preload 更新 IPC、首页更新 hook/dialog 或 Release 清单时适用。仅支持 Windows x64 正式 portable；不改变数据库、图片和数据目录协议，不增加运行时依赖。
+修改 `electron/updater.cjs`、`updateInstaller.cjs`、两个更新 PowerShell 脚本、main/preload 更新 IPC、首页更新 hook/dialog 或 Release 清单时适用。桌面端支持 Windows x64 正式 portable；本地 Web 支持源码与发行 ZIP 的 `.bat` 入口；不改变数据库、图片和数据目录协议，不增加运行时依赖。
 
 ## 2. 接口
 
@@ -27,7 +27,7 @@ Electron net 使用系统代理，不发送认证令牌或会话 cookies。只�
 
 状态：`idle/unsupported/checking/current/available/downloading/ready/installing/error`；必有 `currentVersion/message`，可带 `version/size/transferred`，不暴露内部路径。检查与下载共用单实例操作；重复请求复用进行中的工作。下载取消/失败删除本次 `.part`，不自动安装；关闭对话框不取消下载。
 
-启动只检查一次；下载、安装均需用户主动操作。Web 无桥时不渲染入口。首页只在存储设置前追加已有 `ghostButton`，不改既有 JSX 控件样式、全局 CSS 或共享常量；对话框复用 `dialogStyles`，处理键盘焦点、Escape 和订阅清理。
+启动只检查一次；下载、安装均需用户主动操作。本地 Web 使用相同更新界面，静态托管仅检查和应用已部署的页面资源。首页只在存储设置前追加已有 `ghostButton`，不改既有 JSX 控件样式、全局 CSS 或共享常量；对话框复用 `dialogStyles`，处理键盘焦点、Escape 和订阅清理。
 
 ### 安装和退出
 
@@ -41,6 +41,13 @@ Electron net 使用系统代理，不发送认证令牌或会话 cookies。只�
 - 子进程移除 `PORTABLE_EXECUTABLE_*` 和 `ELECTRON_RUN_AS_NODE`，避免新版继承旧解包路径/Node 模式。JSON 用 UTF-8，PS 用 `Get-Content -Encoding UTF8`；当前 PS 脚本代码使用 ASCII，兼容 5.1 的脚本编码读取。
 - 助手等待父进程最多 60 秒，再核对 commit/cancel；文件锁等待最多 15 秒，不强杀进程。旧 EXE 改名为唯一 `.previous-*.exe`，新 EXE 保持原路径/文件名启动。
 - 明确启动失败回退旧 EXE。启动后观察两秒不等于完整业务健康检查，不能承诺识别所有崩溃或业务故障。结果在 `%APPDATA%/picture-ocr-updates/last-result.json`，启动诊断在运行子目录 `helper.log`。
+
+### 本地 Web 宿主
+
+- `start-server.ps1` 加载 `scripts/WebUpdate.cs`，只开放回环同源控制接口；`src/utils/webUpdater.ts` 不接收或传入下载地址、文件路径。发行 ZIP 不需要 Node.js。
+- `scripts/generate-web-update-manifest.cjs` 为最终 ZIP 生成 `picture-ocr-web-update.json`。宿主检查正式来源、版本、大小与 SHA-256，按白名单解包，替换前用同一文件句柄再次校验。只替换 `dist`、启动器、宿主与更新组件，保留源码构建指纹和旧程序备份。
+- 所有登记的页面必须明确就绪，不能把失联超时当作允许安装。待保存写入、其他页面进行中操作及活动手机采集均阻止替换。服务必须在原端口就绪；启动失败回退后仍可重试。
+- 构建后依次执行 `npm run verify:web-updates`、`node scripts/verify-web-launcher.mjs`、`npm run verify:web-lan-server`、`npm run verify:pwa-build`。再用 `node scripts/verify-web-updates-browser.mjs` 及 `--zip` 分别检验源码与发行启动链路；隔离网络成功不是 GitHub 线上下载证据。
 
 ## 4. 校验与错误矩阵
 
@@ -66,10 +73,10 @@ Electron net 使用系统代理，不发送认证令牌或会话 cookies。只�
 ## 6. 必须验证
 
 - `npm run verify:updates`：版本/清单/固定源、下载校验与取消、重复请求、门禁；Electron 传输逐跳白名单/五跳限制/HTTP 错误/取消；Windows 上真实执行 PowerShell 特殊字符路径、文件锁、父进程未退、未授权退出、校验失败和启动回退。跳过 Windows 用例不构成通过证据。
-- `npm run build` 后 `npm run verify:updates-ui`：实际生产页面、可见 Chrome，Web 无桥、两种首页视图与 375/768/1024/1280/1440px、原按钮样式/尺寸/顺序、桌面宽度 Header 高度、进度/取消/失败/重复操作、安装锁恢复、真实 Escape/Tab、焦点和资源错误；桥夹具只替换服务，不能注入原型 UI。截图交付前实际查看。
+- `npm run build` 后 `npm run verify:updates-ui`：实际生产页面、可见 Chrome，静态 Web 部署检查、两种首页视图与 375/768/1024/1280/1440px、原按钮样式/尺寸/顺序、桌面宽度 Header 高度、进度/取消/失败/重复操作、安装锁恢复、真实 Escape/Tab、焦点和资源错误；桥夹具只替换服务，不能注入原型 UI。截图交付前实际查看。
 - `npm run verify:updates-portable`：隔离打包两个不同版本真实 EXE，经正式 main/preload 更新，核对写入拦截、取消关窗恢复、原路径启动、旧版字节、自选目录指针、项目/图片逐值一致及实际图片显示。测试传输不等于正式 Release。
 - main/首页接线变更后跑 `node scripts/verify-data-location-electron.mjs`、目录和 pending-writes 检查、`node scripts/verify-project-list-ui.mjs`、LAN 双端正常及 `--lifecycle` 回归、相关归档/图片/PWA 检查和 `git diff --check`。
-- 发布前核对工作流同时上传 EXE、清单与 Web ZIP，标签和 package 版本一致，保留人工发布说明。无更新器旧版需要手动升级一次。
+- 发布前核对工作流同时上传 EXE、Web ZIP 及两份各自的更新清单，标签和 package 版本一致，保留人工发布说明。无更新器旧版需要手动升级一次。
 
 ## 7. 反例与正确做法
 

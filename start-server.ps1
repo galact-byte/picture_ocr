@@ -1,6 +1,6 @@
 ﻿# UTF-8 with BOM. Windows PowerShell 5.1+：Web ZIP 本机控制端和可信局域网临时采集宿主。
 [CmdletBinding()]
-param([ValidateRange(0, 65535)][int]$Port = 0, [switch]$NoBrowser)
+param([ValidateRange(0, 65535)][int]$Port = 0, [switch]$NoBrowser, [string]$ReadyEvent)
 
 $ErrorActionPreference = 'Stop'
 $script:MaxImageBytes = 10MB
@@ -198,6 +198,22 @@ function ConvertTo-NormalizedSnapshot {
 function Handle-Control { param($Request,$Path)
     if (-not (Test-LoopbackRequest $Request)) { Send-Error $Request 403 '控制接口仅允许本机浏览器访问。'; return }
     if ([string]$Request.headers['x-evidence-control'] -ne '1') { Send-Error $Request 403 '控制接口缺少本机应用标识。'; return }
+    if ($Path.StartsWith('/api/control/updates/')) {
+        $hostName = $Request.headers['host']; $origin = $Request.headers['origin']
+        if ($Request.local.Address.ToString() -ne '127.0.0.1' -or $hostName -notin @("localhost:$script:ListenPort", "127.0.0.1:$script:ListenPort") -or ($origin -and $origin -ne "http://$hostName")) { Send-Error $Request 403 '仅允许本机同源更新操作。'; return }
+        $action = $Path.Substring('/api/control/updates/'.Length)
+        try {
+            if ($Request.method -eq 'GET' -and $action -eq 'state') { $json = $script:WebUpdate.State() }
+            elseif ($Request.method -eq 'GET' -and $action -eq 'result') { $json = $script:WebUpdate.Result() }
+            elseif ($Request.method -eq 'POST' -and $Request.body.Length -le 1024) {
+                $json = $script:WebUpdate.Control($action, [Text.Encoding]::UTF8.GetString($Request.body), [bool](Get-ActiveSession))
+                if ($action -eq 'install') { $script:InstallRequest = $Request; return }
+            } else { Send-Error $Request 405 '不支持的更新请求。'; return }
+            Send-Response $Request 200 'application/json; charset=utf-8' ([Text.Encoding]::UTF8.GetBytes($json)) @{'Cache-Control'='no-store'}
+        } catch { Send-Error $Request 409 $_.Exception.GetBaseException().Message }
+        return
+    }
+    if ($script:WebUpdate.Preparing -and $Path -eq '/api/control/start') { Send-Error $Request 409 '正在准备安装更新，请稍后启动采集。'; return }
     # 浏览器 quota 恒为 usage+10GiB（实测），不能推算磁盘剩余；由本机服务报告浏览器数据目录（%LOCALAPPDATA%）所在盘的真实剩余。
     if ($Path -eq '/api/control/disk-free' -and $Request.method -eq 'GET') { try { $root=[IO.Path]::GetPathRoot([Environment]::GetFolderPath('LocalApplicationData')); $drive=[IO.DriveInfo]::new($root); Send-Json $Request 200 @{drive=$drive.Name.TrimEnd([char]92);freeBytes=[double]$drive.AvailableFreeSpace;totalBytes=[double]$drive.TotalSize} } catch { Send-Error $Request 500 '无法读取磁盘剩余空间。' }; return }
     if ($Path -eq '/api/control/status' -and $Request.method -eq 'GET') { $session=Get-ActiveSession; Send-Json $Request 200 @{running=[bool]$session;url=$(if($session){$session.url}else{$null});addresses=@(Get-PrivateLanAddresses)}; return }
@@ -301,6 +317,9 @@ $listener=$null
 try { $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,$script:ListenPort);$listener.Start() }
 catch { $existing="http://127.0.0.1:$script:ListenPort/";Write-Host '';Write-Host "端口 $script:ListenPort 已被占用，可能已有一个本工具实例在运行。" -ForegroundColor Yellow;Write-Host "已为你打开现有页面：$existing" -ForegroundColor Cyan;Write-Host '你的项目数据就保存在这个地址下。如需彻底重启，请先关闭所有本工具的命令行窗口，再启动。' -ForegroundColor Yellow;if(-not $NoBrowser){Start-Process $existing};exit 0 }
 $script:Listeners.Add($listener)
+Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'scripts/WebUpdate.cs'))) -ReferencedAssemblies @('System.dll','System.Core.dll','System.Web.Extensions.dll','System.IO.Compression.dll')
+$script:WebUpdate = [WebUpdate]::new($PSScriptRoot, $script:ListenPort)
+if ($ReadyEvent) { $eventHandle = [Threading.EventWaitHandle]::OpenExisting($ReadyEvent); try { [void]$eventHandle.Set() } finally { $eventHandle.Dispose() } }
 try {
     $url="http://127.0.0.1:$script:ListenPort/";Write-Host '';Write-Host 'Picture OCR 已启动：Web ZIP 支持手机局域网实时采集。' -ForegroundColor Green;Write-Host "电脑浏览器：$url" -ForegroundColor Cyan;if($addresses.Count -gt 0){Write-Host "可用局域网地址：$(@($addresses | ForEach-Object { $_.address }) -join '、')" -ForegroundColor Cyan}else{Write-Host '当前未检测到私有局域网 IPv4；仍可正常使用电脑端，连接 Wi-Fi 或手机热点后可再启动手机采集。' -ForegroundColor Yellow};Write-Host '请保持此窗口打开；手机采集会话只能从网页中的“手机局域网采集”启动。' -ForegroundColor Yellow;Write-Host '';if(-not $NoBrowser){Start-Process $url}
     $connections = [Collections.Generic.List[LanConnection]]::new()
@@ -332,6 +351,18 @@ try {
                 $connection.Dispose(); [void]$connections.Remove($connection)
             }
         }
+        if ($script:InstallRequest) {
+            $response = $script:WebUpdate.PollInstall([bool](Get-ActiveSession))
+            if ($script:WebUpdate.Restart) {
+                Send-Json $script:InstallRequest 200 @{status='installing'}
+                [void]$script:InstallRequest.connection.WriteTask.GetAwaiter().GetResult()
+                break
+            } elseif (-not $script:WebUpdate.Preparing) {
+                Send-Error $script:InstallRequest 409 $response
+                $script:InstallRequest = $null
+            }
+        }
         Start-Sleep -Milliseconds 10
     }
-} catch { Write-Host "[SERVER ERROR] 无法监听本机地址：$($_.Exception.Message)" -ForegroundColor Red;exit 1 } finally { if ($connections) { foreach ($connection in $connections) { $connection.Dispose() } }; Stop-LanSession;foreach($listener in $script:Listeners){try{$listener.Stop()}catch{}} }
+} catch { Write-Host "[SERVER ERROR] 无法监听本机地址：$($_.Exception.Message)" -ForegroundColor Red;exit 1 } finally { $script:WebUpdate.Dispose(); if ($connections) { foreach ($connection in $connections) { $connection.Dispose() } }; Stop-LanSession;foreach($listener in $script:Listeners){try{$listener.Stop()}catch{}} }
+if ($script:WebUpdate.Restart) { $script:WebUpdate.ApplyAndRestart() }

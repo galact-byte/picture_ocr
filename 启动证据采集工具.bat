@@ -8,16 +8,15 @@ rem Release ZIPs have no source tree and do not require Node.js.
 if not exist "src\" goto serve
 
 rem Compare file contents so checkout timestamps and deleted files are handled.
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
+powershell.exe -NoProfile -Command ^
   "$ErrorActionPreference = 'Stop'; try {" ^
-  "$paths = @('src', 'public', 'presets', 'package.json', 'package-lock.json', 'index.html', 'tsconfig.json', 'vite.config.ts', 'tailwind.config.js', 'postcss.config.js', '.env', '.env.local', '.env.production', '.env.production.local', 'scripts/generate-pwa-icons.mjs', 'scripts/generate-service-worker.mjs');" ^
-  "$files = @($paths | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File });" ^
-  "$entries = @($files | Sort-Object FullName -Unique | ForEach-Object { $_.FullName.Substring($PWD.Path.Length) + ':' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash });" ^
+  "$root = [Environment]::CurrentDirectory; $paths = @('src', 'public', 'presets', 'package.json', 'package-lock.json', 'index.html', 'tsconfig.json', 'vite.config.ts', 'tailwind.config.js', 'postcss.config.js', '.env', '.env.local', '.env.production', '.env.production.local', 'scripts/generate-pwa-icons.mjs', 'scripts/generate-service-worker.mjs');" ^
+  "$files = @($paths | ForEach-Object { [IO.Path]::Combine($root,$_) } | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File });" ^
+  "$entries = @($files | Sort-Object FullName -Unique | ForEach-Object { $_.FullName.Substring($root.Length) + ':' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash });" ^
   "$sha = [Security.Cryptography.SHA256]::Create(); try { $hash = [Convert]::ToBase64String($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($entries -join [char]10)))) } finally { $sha.Dispose() };" ^
-  "$cache = 'node_modules/.cache/picture-ocr-web-build';" ^
-  "if ((Test-Path -LiteralPath 'dist/index.html') -and (Test-Path -LiteralPath 'dist/service-worker.js') -and (Test-Path -LiteralPath ($cache + '.sha256')) -and ((Get-Content -LiteralPath ($cache + '.sha256') -Raw).Trim() -eq $hash)) { exit 0 };" ^
-  "New-Item -ItemType Directory -Path 'node_modules/.cache' -Force | Out-Null;" ^
-  "Set-Content -LiteralPath ($cache + '.pending') -Value $hash -Encoding ASCII; exit 10" ^
+  "$cache = [IO.Path]::Combine($root,'node_modules/.cache/picture-ocr-web-build');" ^
+  "if ([IO.File]::Exists([IO.Path]::Combine($root,'dist/index.html')) -and [IO.File]::Exists([IO.Path]::Combine($root,'dist/service-worker.js')) -and [IO.File]::Exists($cache + '.sha256') -and [IO.File]::ReadAllText($cache + '.sha256').Trim() -eq $hash) { exit 0 };" ^
+  "[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($cache)); [IO.File]::WriteAllText($cache + '.pending',$hash); exit 10" ^
   "} catch { Write-Error $_; exit 1 }"
 set "SERVER_EXIT_CODE=%ERRORLEVEL%"
 if "%SERVER_EXIT_CODE%"=="10" goto rebuild

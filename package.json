@@ -2,7 +2,7 @@
   "name": "picture_ocr",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
-  "version": "0.14.0",
+  "version": "0.13.2",
   "description": "证据采集工具",
   "author": "galact",
   "repository": {
@@ -17,6 +17,7 @@
     "build": "tsc -b && vite build && node scripts/generate-service-worker.mjs",
     "preview": "vite preview",
     "verify:updates": "node --test scripts/verify-updates.cjs scripts/verify-update-manifest.cjs scripts/verify-update-helper.cjs",
+    "verify:web-updates": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify-web-updates.ps1 && node scripts/verify-web-update-worker.mjs",
     "verify:updates-ui": "node scripts/verify-updates-browser.mjs",
     "verify:updates-portable": "node scripts/verify-updates-portable.mjs",
     "verify:data-location": "node scripts/verify-data-location.cjs",

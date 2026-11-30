@@ -117,7 +117,9 @@ jobs:
           cp LICENSE "release/${PACKAGE_NAME}/LICENSE"
           cp NOTICE "release/${PACKAGE_NAME}/NOTICE"
           cp RELEASE-NOTES.md "release/${PACKAGE_NAME}/RELEASE-NOTES.md"
-          cp start-server.ps1 "release/${PACKAGE_NAME}/start-server.ps1"
+          mkdir -p "release/${PACKAGE_NAME}/scripts"
+          cp scripts/WebUpdate.cs "release/${PACKAGE_NAME}/scripts/"
+          cp start-server.ps1 "release/${PACKAGE_NAME}/"
           cp '启动证据采集工具.bat' "release/${PACKAGE_NAME}/启动证据采集工具.bat"
           printf '%s\n' "$RELEASE_TAG" > "release/${PACKAGE_NAME}/VERSION.txt"
 
@@ -140,12 +142,20 @@ jobs:
           echo "zip_path=${APP_DIR}/${ZIP_NAME}" >> "$GITHUB_OUTPUT"
           echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
 
+      - name: Generate Web update manifest
+        working-directory: ${{ env.APP_DIR }}
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.package.outputs.release_tag }}
+        run: node scripts/generate-web-update-manifest.cjs "$RELEASE_TAG"
+
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: picture-ocr-release-assets
           path: |
             ${{ steps.package.outputs.zip_path }}
+            ${{ env.APP_DIR }}/picture-ocr-web-update.json
             ${{ env.APP_DIR }}/desktop-dist/*.exe
             ${{ env.APP_DIR }}/desktop-dist/picture-ocr-update.json
           if-no-files-found: error
@@ -171,13 +181,14 @@ jobs:
           fi
 
           test -s "$DESKTOP_DIST/picture-ocr-update.json"
-          release_files=("$ZIP_PATH" "$DESKTOP_DIST/picture-ocr-update.json")
+          test -s "${APP_DIR}/picture-ocr-web-update.json"
+          release_files=("$ZIP_PATH" "$DESKTOP_DIST/picture-ocr-update.json" "${APP_DIR}/picture-ocr-web-update.json")
           while IFS= read -r -d '' file; do
             release_files+=("$file")
           # 只发布安装包，排除 builder-debug.yml 等构建调试文件
           done < <(find "$DESKTOP_DIST" -maxdepth 1 -type f -name '*.exe' -print0)
 
-          if [ "${#release_files[@]}" -lt 3 ]; then
+          if [ "${#release_files[@]}" -lt 4 ]; then
             echo "未找到桌面版 exe：$DESKTOP_DIST" >&2
             exit 1
           fi

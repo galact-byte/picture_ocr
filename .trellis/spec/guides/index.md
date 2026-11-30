@@ -4,6 +4,11 @@
 
 ---
 
+## 项目交付约束
+
+- 新增或追加功能默认同时覆盖 Web（包括 `.bat` 启动的本地服务）与 Electron 桌面端，只有用户明确限定时才缩小平台范围。规划时列出两端的实际入口、宿主能力、失败分支和端到端验收路径；不得自行把某一端列为范围外，也不得用切换启动方式替代交付。
+- 小更新和此类功能追加使用 patch 小版本，不因独立模块或实现代码量自行升级 minor；版本基线以仍有效的远端稳定版为准。发布前统一核对包版本、锁文件、说明、标签和两端实际资产。
+
 ## Why Thinking Guides?
 
 **Most bugs and tech debt come from "didn't think of that"**, not from lack of skill:

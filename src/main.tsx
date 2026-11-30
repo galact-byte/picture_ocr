@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import App from './App';
 import './index.css';
 import { initializePwa } from './utils/pwa';
+import { initializeWebUpdater } from './utils/webUpdater';
 import { ToastProvider } from './components/Toast';
 import { installGlobalErrorHandlers } from './utils/errorLog';
 import { installUnloadGuard } from './utils/pendingWrites';
@@ -15,6 +16,7 @@ installGlobalErrorHandlers();
 installUnloadGuard();
 
 void initializePwa();
+initializeWebUpdater();
 
 // 申请持久存储（浏览器可能静默拒绝，结果在存储设置里如实显示；不反复申请）。
 void requestPersistence();

@@ -33,8 +33,10 @@ export async function startWeb({ built = false, shortBodyDeadlines = false } = {
     if (built) await cp('dist', path.join(root, 'dist'), { recursive: true });
     else {
       await mkdir(path.join(root, 'dist'));
+      await cp('dist/version.json', path.join(root, 'dist/version.json'));
       await writeFile(path.join(root, 'dist/index.html'), '<!doctype html><title>Isolated LAN test</title>');
     }
+    await cp('scripts/WebUpdate.cs', path.join(root, 'scripts/WebUpdate.cs'));
     // 只替换隔离副本的网卡发现，不监听真实 LAN，不复用用户服务或用户库。
     let source = (await readFile('start-server.ps1', 'utf8')).replace(/function Get-PrivateLanAddresses \{[\s\S]*?\nfunction Get-FreePort/, "function Get-PrivateLanAddresses { @([pscustomobject]@{name='isolated';address='127.0.0.2'}) }\nfunction Get-FreePort");
     if (shortBodyDeadlines) source = source.replace('deadline.Change(45000,', 'deadline.Change(1200,').replace('deadline.Change(10000,', 'deadline.Change(1000,');

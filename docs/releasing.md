@@ -25,16 +25,16 @@ npm run desktop:build
 
 ## 版本号约定
 
-以最近一次已发布版本为基础递增，当前 0.x 阶段按改动规模划分：
+以仍有效的最近一次正式发布版本为基础递增，已撤回版本不作为新版本基线。当前 0.x 阶段按实际用户影响划分：
 
-- 修复、小功能和局部交互改善递增末位（patch），例如大图滚轮缩放：`0.8.3 → 0.8.4`。
-- 较大的功能更新、新增独立模块或主要工作流程变化才递增次版本（minor），例如 `0.8.x → 0.9.0`；不因出现任意新功能就自动升次版本。
+- 修复、小功能、此类功能追加和局部交互改善递增末位（patch），例如 `0.13.1 → 0.13.2`。
+- 较大的功能更新或主要工作流程变化才评估次版本（minor）；新增独立模块、实现代码量或出现新功能本身不构成升次版本的理由。
 - 不兼容变更或进入 1.0 等版本阶段调整需单独确认，并说明兼容性和升级影响。
 
 ## 发布流程
 
 1. 按本次实际变化重写项目根目录的 `RELEASE-NOTES.md`。正文直接列出改动，不重复 Release 的版本标题，不使用装饰图标或固定分组模板；篇幅与改动量相称，仅在需要用户操作或有兼容性变化时补充说明。使用面向用户的说明，不沿用上一版本文案，不以提交标题代替；文件必须非空。
-2. 同步 `package.json`、`package-lock.json` 和 `RELEASE-NOTES.md` 的版本，完成与改动相称的验证。
+2. 同步 `package.json`、`package-lock.json` 和 `RELEASE-NOTES.md` 的版本，完成与改动相称的验证。功能追加默认覆盖 Web（含源码 .bat 和发行 ZIP 启动）与桌面端，除非用户明确限定范围；两端实际启动、失败分支和数据保留均须验收，不以其中一端通过代替另一端。
 3. 提交并推送 main，再创建、推送一致的 `vX.Y.Z` 标签。不要覆盖已发布标签。
 
 推送匹配 `v*` 的标签后（v0.9.0 及更早版本以 `picture-ocr-v*` 标签发布在原仓库 galact-byte/Web），GitHub Actions 自动安装依赖、构建 Web 和 Windows 桌面版，并创建或更新 GitHub Release：
@@ -45,15 +45,18 @@ npm run desktop:build
 
 用户授权发布后执行完整流程；推送 main 和标签后汇报，不等待或轮询 Actions 构建结果，由用户查看。
 
-## 桌面更新资产与验证
+## Web 与桌面更新资产及验证
 
-更新源固定为 `galact-byte/picture_ocr` 的正式稳定 Release，不使用镜像。启动只检查一次；下载和重启安装均需用户主动操作。Web 不显示此入口，没有更新器的旧客户端须手动升级一次。
+更新源固定为 `galact-byte/picture_ocr` 的正式稳定 Release，不使用镜像。启动只检查一次；下载和重启安装均需用户主动操作。本地 Web 和桌面客户端共享更新入口。没有更新器的旧版须手动升级一次。
 
-工作流在构建 EXE 后执行 `node scripts/generate-update-manifest.cjs vX.Y.Z`，从实际文件生成版本、文件名、字节数和 SHA-256。标签必须与 `package.json` 版本一致；清单与 EXE 一起上传到 workflow artifact 和 Release，不能只上传新版 EXE。沿用 Web ZIP 和人工发布说明。
+工作流在构建 EXE 后执行 `node scripts/generate-update-manifest.cjs vX.Y.Z`，从实际文件生成版本、文件名、字节数和 SHA-256。标签必须与 `package.json` 版本一致；清单与 EXE 一起上传到 workflow artifact 和 Release，不能只上传新版 EXE。Web ZIP 包含 `start-server.ps1`、`scripts/WebUpdate.cs`、启动器与 `dist`；工作流从最终 ZIP 生成 `picture-ocr-web-update.json`。两份清单随对应资产发布。
 
 ```bash
 npm run verify:updates
 npm run build
+npm run verify:web-updates
+node scripts/verify-web-updates-browser.mjs
+node scripts/verify-web-updates-browser.mjs --zip
 npm run verify:updates-ui
 npm run verify:updates-portable
 node scripts/verify-data-location-electron.mjs
