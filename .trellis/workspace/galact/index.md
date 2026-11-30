@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 11
-- **Last Active**: 2026-11-11
+- **Total Sessions**: 12
+- **Last Active**: 2026-11-30
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~381 | Active |
+| `journal-1.md` | ~420 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 12 | 2026-11-30 | Windows 便携客户端自动更新与 v0.14.0 发布准备 | `c5b70f4` | `main` |
 | 11 | 2026-11-11 | 侧栏排序与 v0.12.2 发布 | `47ed47e` | `main` |
 | 10 | 2026-11-10 | 前端优化终审与白屏修复交付 | `d9d7753` | `main` |
 | 9 | 2026-10-20 | 等保预设、系统分组与窄屏工作台交付 | `3e03613` | `fix/preset-group-experience` |
