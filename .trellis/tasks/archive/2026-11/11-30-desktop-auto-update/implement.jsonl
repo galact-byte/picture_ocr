@@ -7,3 +7,4 @@
 {"file": ".trellis/spec/backend/lan-upload.md", "reason": "保存回执与 LAN 会话退出门禁"}
 {"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "发布、主进程、桥与视图契约"}
 {"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "优先复用现有实现"}
+{"file": ".trellis/spec/guides/index.md", "reason": "默认 Web 与桌面同交付，小更新使用 patch"}

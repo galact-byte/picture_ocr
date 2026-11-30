@@ -1,8 +1,8 @@
 {
   "id": "desktop-auto-update",
   "name": "desktop-auto-update",
-  "title": "桌面客户端自动更新",
-  "description": "为 Windows 便携客户端增加检查、下载及安全应用更新，沿用现有 Gemini 界面样式与布局并保护未完成写入和用户数据。",
+  "title": "Web 与桌面客户端自动更新",
+  "description": "为 .bat 启动的本地 Web 与 Windows 便携客户端提供一致的检查、下载及安全应用更新；沿用已确认的 Gemini 界面，保护浏览器来源、项目、图片和未完成写入，按 v0.13.2 重新交付。",
   "status": "completed",
   "dev_type": null,
   "scope": null,
@@ -15,15 +15,16 @@
   "branch": "main",
   "base_branch": "main",
   "worktree_path": null,
-  "commit": "c5b70f4",
+  "commit": "51cc3c7",
   "pr_url": null,
   "subtasks": [],
   "children": [],
   "parent": null,
   "relatedFiles": [],
-  "notes": "",
+  "notes": "用户要求在原实现上补齐 Web 与桌面两端，默认后续功能覆盖两端；小更新使用 patch。v0.14.0 Release 和远端/本地标签已删除并回读验证，源码提交保留。Web 源码/免 Node.js ZIP 与桌面便携 EXE 均在隔离数据上完成升级、写入保护与数据读回验证。",
   "meta": {
-    "release_version": "0.14.0",
-    "phase": "3.4-finish"
+    "release_version": "0.13.2",
+    "phase": "3.4-finish",
+    "withdrawn_release": "0.14.0"
   }
 }
