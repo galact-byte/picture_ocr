@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, net } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, net } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -204,6 +204,15 @@ function createWindow() {
   });
 
   win.removeMenu();
+  win.webContents.on('context-menu', (_event, params) => {
+    if (params.mediaType !== 'image' || !params.hasImageContents) return;
+    Menu.buildFromTemplate([{
+      label: '复制图片',
+      click: () => {
+        if (!win.isDestroyed()) win.webContents.copyImageAt(params.x, params.y);
+      },
+    }]).popup({ window: win });
+  });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event, url) => {
     if (!isAllowedNavigation(url)) event.preventDefault();

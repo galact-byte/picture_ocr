@@ -35,7 +35,7 @@ export function instrument() {
     return request;
   };
 }
-const thumbnail = id => [...document.querySelectorAll('p')].find(element => element.textContent === `image-case-${id}`)?.closest('.group');
+const thumbnail = id => [...document.querySelectorAll('.group button')].find(element => element.textContent === `image-case-${id}`)?.closest('.group');
 const viewer = () => document.querySelector('[aria-label="图片预览"]');
 export async function desktop() {
   window.location.hash = `/project/${projectId}`;

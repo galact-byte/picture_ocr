@@ -73,14 +73,14 @@ const ImageThumbnail: React.FC<ImageThumbnailProps> = ({
         )}
 
         {/* Hover overlay */}
-        <div className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/20 group-focus-within:bg-slate-900/20 transition-all duration-200 flex items-center justify-center gap-2 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
+        <div className="pointer-events-none absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/20 group-focus-within:bg-slate-900/20 transition-all duration-200 flex items-center justify-center gap-2 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
               onClick(image.id);
             }}
-            className="inline-flex min-h-11 min-w-11 items-center justify-center p-1.5 bg-white/95 rounded-[9px] shadow-sm hover:bg-white transition-colors focus:outline-none focus:ring-2 focus:ring-[#0d9488]"
+            className="pointer-events-auto inline-flex min-h-11 min-w-11 items-center justify-center p-1.5 bg-white/95 rounded-[9px] shadow-sm hover:bg-white transition-colors focus:outline-none focus:ring-2 focus:ring-[#0d9488]"
             title="放大查看"
             aria-label="放大查看"
           >
@@ -102,7 +102,7 @@ const ImageThumbnail: React.FC<ImageThumbnailProps> = ({
                 onRemove(image.id);
               }
             }}
-            className="inline-flex min-h-11 min-w-11 items-center justify-center p-1.5 bg-white/95 rounded-[9px] shadow-sm hover:bg-white transition-colors focus:outline-none focus:ring-2 focus:ring-[#c53030]"
+            className="pointer-events-auto inline-flex min-h-11 min-w-11 items-center justify-center p-1.5 bg-white/95 rounded-[9px] shadow-sm hover:bg-white transition-colors focus:outline-none focus:ring-2 focus:ring-[#c53030]"
             title="删除"
             aria-label="删除图片"
           >
@@ -114,7 +114,7 @@ const ImageThumbnail: React.FC<ImageThumbnailProps> = ({
 
         {/* Image extension badge */}
         {image.fileName && image.fileName.includes('.') && (
-          <span className="absolute top-2 right-2 rounded border border-[#e3e7ef] bg-white/95 px-1.5 py-0.5 text-[10px] font-semibold text-[#475266] shadow-sm backdrop-blur-sm">
+          <span className="pointer-events-none absolute top-2 right-2 rounded border border-[#e3e7ef] bg-white/95 px-1.5 py-0.5 text-[10px] font-semibold text-[#475266] shadow-sm backdrop-blur-sm">
             {image.fileName.split('.').pop()?.toUpperCase()}
           </span>
         )}
