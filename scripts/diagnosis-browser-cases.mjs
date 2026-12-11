@@ -1,5 +1,6 @@
 import * as db from '../src/utils/db';
 import { buildDiagnosticsReport, clearErrorLog, getErrorLog } from '../src/utils/errorLog';
+import { computeStorageStats } from '../src/utils/storageStats';
 
 export async function run() {
   const results = [];
@@ -213,5 +214,74 @@ export async function run() {
     const cleaned = await db.ensureSummariesSynced(true);
     check('成功清理孤立摘要不计入错误', cleaned.removedOrphans === 1 && getErrorLog().length === 0);
   });
+  const storageTimer = window.setTimeout;
+  window.setTimeout = (fn, ms, ...args) => storageTimer(fn, ms === 15000 || ms === 120000 ? 100 : ms, ...args);
+  await test('列表中单条损坏不阻断正常摘要和项目组', async () => {
+    const group = db.createProjectGroup({ projectName: '正常组' });
+    await db.saveProjectGroup(group);
+    const native = IDBObjectStore.prototype.getAll;
+    IDBObjectStore.prototype.getAll = function(...args) {
+      const r = native.apply(this, args);
+      if (this.name === 'projectSummaries' || this.name === 'projectGroups') {
+        r.addEventListener('success', () => Object.defineProperty(r, 'result', {
+          value: [...r.result, null, 42, [], this.name === 'projectSummaries' ? { id: 'broken-summary', meta: { systemName: 42 } } : { id: 'broken-group', projectName: 42 }],
+        }));
+      }
+      return r;
+    };
+    try {
+      const projects = await db.listProjects();
+      const groups = await db.listProjectGroups();
+      check('坏摘要不导致整个系统列表失败', projects.some(p => p.id === 'good') && !projects.some(p => p.id === 'broken-summary'));
+      check('坏组不阻断正常组和正常系统', groups.some(g => g.group?.id === group.id) && groups.some(g => g.systems.some(p => p.id === 'good')));
+      check('列表跳过的坏记录明确进入诊断日志', getErrorLog().some(e => e.message.includes('broken-summary')) && getErrorLog().some(e => e.message.includes('broken-group')));
+    } finally { IDBObjectStore.prototype.getAll = native; }
+  });
+  await test('读取非法项目必须失败而非空白可保存文档', async () => {
+    const native = IDBObjectStore.prototype.get;
+    for (const value of [null, 42, [], {}, { id: 'bad', assets: [null] }]) {
+      IDBObjectStore.prototype.get = function(key) {
+        const r = native.call(this, key);
+        if (this.name === 'projects' && key === 'bad') r.addEventListener('success', () => Object.defineProperty(r, 'result', { value }));
+        return r;
+      };
+      try {
+        let rejected = false;
+        try { await db.loadProject('bad', { migrateLegacy: false }); } catch { rejected = true; }
+        check('非法项目读取拒绝，不返回空白文档', rejected);
+      } finally { IDBObjectStore.prototype.get = native; }
+    }
+  });
+  await test('单张图片坏记录与缺失分开处理', async () => {
+    const native = IDBObjectStore.prototype.get;
+    for (const value of [null, { data: 42 }, { data: '' }]) {
+      IDBObjectStore.prototype.get = function(key) {
+        const r = native.call(this, key);
+        if (this.name === 'images') r.addEventListener('success', () => Object.defineProperty(r, 'result', { value }));
+        return r;
+      };
+      try {
+        let rejected = false;
+        try { await db.resolveImageData('bad', { id: 'img' }); } catch { rejected = true; }
+        check('坏图片记录以读取失败反馈，不伪装缺失或错误字节', rejected);
+      } finally { IDBObjectStore.prototype.get = native; }
+    }
+    check('真正不存在的图片仍明确返回缺失', await db.resolveImageData('none', { id: 'img' }) === null);
+  });
+  await test('统计中单系统事务失败不阻断其他系统', async () => {
+    localStorage.removeItem('evidence-storage-stats-v1');
+    const summaries = await db.listProjects();
+    const native = IDBIndex.prototype.openCursor;
+    IDBIndex.prototype.openCursor = function(key, ...rest) {
+      const r = native.call(this, key, ...rest);
+      if (key === 'bad') this.objectStore.transaction.abort();
+      return r;
+    };
+    try {
+      const stats = await computeStorageStats(summaries);
+      check('失败系统不伪造零占用，正常系统继续统计', !stats.some(s => s.projectId === 'bad') && stats.some(s => s.projectId === 'good'));
+    } finally { IDBIndex.prototype.openCursor = native; }
+  });
+  window.setTimeout = storageTimer;
   return { platform: window.evidenceData ? 'desktop' : 'web', results };
 }

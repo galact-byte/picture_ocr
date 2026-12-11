@@ -1,0 +1,13 @@
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"检查坏记录原样保留、只读快照一致性、图片和恢复事务"}
+{"file":".trellis/spec/backend/error-handling.md","reason":"检查失败不被视为首次启动、成功备份或正常空库"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"检查真实 Electron 入口、合成隔离库和原始损坏路径回归"}
+{"file":".trellis/spec/backend/desktop-updates.md","reason":"检查关窗、重启、更新与待保存数据门禁的兼容性"}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"检查现有弹窗视觉、确认与中文错误反馈"}
+{"file":".trellis/spec/frontend/hook-guidelines.md","reason":"检查重复执行、卸载、锁释放、取消和异步竞态"}
+{"file":".trellis/spec/frontend/state-management.md","reason":"检查部分成功、未备份变更和跨标签页状态的真实性"}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"检查不可信备份、目录句柄和 IPC 参数边界"}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"检查实际页面、响应式、键盘和构建验证"}
+{"file":".trellis/spec/frontend/encrypted-package-guidelines.md","reason":"检查复用普通数据包导入不损坏现有格式和整次导出契约"}
+{"file":".trellis/spec/guides/code-reuse-thinking-guide.md","reason":"检查是否重复实现现有归档与导入校验能力"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"检查写入、磁盘读回、轮换、恢复与启动故障的闭环"}
+{"file":".trellis/tasks/12-10-storage-corruption-protection/research/storage-corruption.md","reason":"区分已验证事故风险、候选实现与实际检测边界"}

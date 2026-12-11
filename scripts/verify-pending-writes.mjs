@@ -87,7 +87,7 @@ try {
 // ---------- 2) db.ts 写入路径接入 ----------
 const db = read('src/utils/db.ts');
 check('db 引入 trackWrite', /import\s*\{[^}]*trackWrite[^}]*\}\s*from\s*'\.\/pendingWrites'/.test(db));
-for (const fn of ['saveProject', 'saveProjectGroup', 'updateProjectGroupAndSystems', 'deleteProject', 'deleteProjectGroup']) {
+for (const fn of ['saveProject', 'saveProjectGroup', 'updateProjectGroupAndSystems', 'deleteProject', 'deleteProjectGroup', 'restoreBackup']) {
   const body = db.split(`export async function ${fn}`)[1]?.split('\nexport ')[0] ?? '';
   check(`${fn} 计入未完成写入`, /trackWrite\(/.test(body));
 }
@@ -105,6 +105,9 @@ for (const fn of ['createProjectGroupWithSystems', 'convertIndependentSystemToGr
   const body = db.split(`export async function ${fn}`)[1]?.split('\nexport ')[0] ?? '';
   check(`${fn} 经项目组事务 helper 计入未完成写入`, /await runGroupWrite\(/.test(body));
 }
+
+const backupService = read('src/utils/backupService.ts');
+check('独立副本文件提交计入未完成写入', /trackWrite\(commitBackup\(/.test(backupService));
 
 // ---------- 3) 渲染进程 beforeunload 拦截 ----------
 const guardSource = read('src/utils/pendingWrites.ts') + read('src/main.tsx');

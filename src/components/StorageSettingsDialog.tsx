@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useToast } from './Toast';
+import { BackupSettingsSection } from './BackupSettingsSection';
+import { allowBackupExit, backupNeedsExitReminder, getBackupState, resumeBackupScheduling, waitForBackupIdle } from '../utils/backupService';
+import { waitForPendingWrites } from '../utils/pendingWrites';
 import { useConfirmDialog } from './ConfirmDialog';
 import { formatBytes, getStorageEstimate, STORAGE_WARN_RATIO, type StorageEstimateResult } from '../utils/storageEstimate';
 import { clearErrorLog, downloadDiagnostics, getErrorLog } from '../utils/errorLog';
@@ -54,6 +57,13 @@ const StorageSettingsDialog: React.FC<StorageSettingsDialogProps> = ({ onClose, 
     void refresh();
   }, [refresh]);
 
+  const restartSafely = async () => {
+    if (backupNeedsExitReminder() && !await confirm({ title: '重启前的备份状态', message: getBackupState().busy ? '将等待当前副本完成读回校验后重启；自动队列不再继续下一项。重启本身不会补备份。' : '自动模式存在尚未写入独立副本的变更。本次不自动补备份，是否继续重启？', confirmText: '继续重启', cancelText: '取消' })) return;
+    allowBackupExit();
+    try { await waitForBackupIdle(); await waitForPendingWrites(); await window.evidenceData?.relaunch(); }
+    catch (error) { resumeBackupScheduling(); throw error; }
+  };
+
   const handleChoose = async () => {
     if (!window.evidenceData || busy) return;
     setBusy(true);
@@ -69,11 +79,11 @@ const StorageSettingsDialog: React.FC<StorageSettingsDialogProps> = ({ onClose, 
         title: result.mode === 'connect' ? '需要重启生效' : '需要重启迁移数据',
         message: result.mode === 'connect'
           ? `将直接连接已有数据目录：\n${result.dataDir}\n\n不会复制或覆盖其中的数据。是否立即重启？`
-          : `数据将迁移到：\n${result.dataDir}\n\n应用需要重启以完成迁移（原数据会保留为临时备份）。是否立即重启？`,
+          : `数据将迁移到：\n${result.dataDir}\n\n应用需要重启以完成迁移。旧位置保留七天，新库读回核验通过后，仅清理迁移清单内未变化的旧数据库文件，额外文件保留。是否立即重启？`,
         confirmText: '立即重启',
         cancelText: '稍后',
       });
-      if (ok) await window.evidenceData.relaunch();
+      if (ok) await restartSafely();
       else {
         showToast(`${action}已记录，下次启动时生效。`, 'info');
         await refresh();
@@ -103,7 +113,7 @@ const StorageSettingsDialog: React.FC<StorageSettingsDialogProps> = ({ onClose, 
         else if (result.reason) showToast(result.reason, 'info');
         return;
       }
-      await window.evidenceData.relaunch();
+      await restartSafely();
     } catch (err) {
       showToast(`恢复失败：${err instanceof Error ? err.message : '未知错误'}`, 'error');
     } finally {
@@ -112,10 +122,10 @@ const StorageSettingsDialog: React.FC<StorageSettingsDialogProps> = ({ onClose, 
   };
 
   const handleDeleteBackup = async () => {
-    if (!window.evidenceData || busy) return;
+    if (!window.evidenceData || busy || !info?.backup) return;
     const ok = await confirm({
       title: '删除旧数据备份',
-      message: '将永久删除迁移前保留的旧数据备份，删除后无法恢复。是否继续？',
+      message: `将永久删除迁移前保留的旧数据备份：\n${info.backup.dir}\n\n该目录内的全部文件（包括自行放入的文件）都会删除，不会放入回收站，删除后无法恢复。是否继续？`,
       confirmText: '删除备份',
       cancelText: '取消',
       tone: 'danger',
@@ -298,7 +308,8 @@ const StorageSettingsDialog: React.FC<StorageSettingsDialogProps> = ({ onClose, 
   };
   const reminderInput = 'w-20 rounded-lg border border-[#dcd7cd] bg-white px-2 py-1 text-right text-sm text-[#1f1d1a] tabular-nums focus:border-[#0f766e] focus:outline-none focus:ring-2 focus:ring-[#0f766e]/15';
   const [activeTab, setActiveTab] = useState<'storage' | 'maintenance'>('storage');
-  const dialogBusy = Boolean(dialog) || busy || checking || migrating || exporting;
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const dialogBusy = Boolean(dialog) || busy || checking || migrating || exporting || restoreBusy;
   useDialogEscape(true, onClose, dialogBusy);
 
   return (
@@ -328,6 +339,7 @@ const StorageSettingsDialog: React.FC<StorageSettingsDialogProps> = ({ onClose, 
               type="button"
               role="tab"
               aria-selected={activeTab === 'storage'}
+              disabled={restoreBusy}
               onClick={() => setActiveTab('storage')}
               className={`min-h-9 rounded-lg px-3.5 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0f766e] ${
                 activeTab === 'storage' ? 'bg-white font-semibold text-[#1f1d1a] shadow-[0_1px_2px_rgba(31,29,26,0.08)]' : 'text-[#6e6a61] hover:text-[#1f1d1a]'
@@ -339,6 +351,7 @@ const StorageSettingsDialog: React.FC<StorageSettingsDialogProps> = ({ onClose, 
               type="button"
               role="tab"
               aria-selected={activeTab === 'maintenance'}
+              disabled={restoreBusy}
               onClick={() => setActiveTab('maintenance')}
               className={`inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg px-3.5 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0f766e] ${
                 activeTab === 'maintenance' ? 'bg-white font-semibold text-[#1f1d1a] shadow-[0_1px_2px_rgba(31,29,26,0.08)]' : 'text-[#6e6a61] hover:text-[#1f1d1a]'
@@ -395,11 +408,11 @@ const StorageSettingsDialog: React.FC<StorageSettingsDialogProps> = ({ onClose, 
               {info?.backup && (
                 <div className="rounded-lg border border-[#e6e2da] bg-[#faf9f5] px-4 py-3">
                   <p className="text-sm text-[#3d3a34]">
-                    {info.backup.preserve
-                      ? '旧数据备份已保留，不会自动清理'
-                      : <>旧数据备份将在 <span className="font-semibold">{info.backup.remainingDays}</span> 天后自动清理</>}
+                    {info.backup.preserve === false ? '迁移旧文件保留七天，新库完整读回成功后自动清理' : '旧数据副本已保留，仅手动删除'}
                   </p>
                   <p className="mt-1 break-all text-xs text-[#6e6a61]">{info.backup.dir}</p>
+                  {info.backup.preserve === false && <p className="mt-1 text-xs leading-5 text-[#6e6a61]">仅清理本次迁移清单内校验未变化的旧文件，目录内额外文件不会自动删除。</p>}
+                  {info.backup.cleanupError && <p role="alert" className="mt-1 text-xs leading-5 text-red-700">自动清理已停止：{info.backup.cleanupError}</p>}
                   <button
                     type="button"
                     onClick={handleDeleteBackup}
@@ -466,6 +479,8 @@ const StorageSettingsDialog: React.FC<StorageSettingsDialogProps> = ({ onClose, 
               </div>
             </div>
           )}
+
+          <BackupSettingsSection onRestoreBusyChange={setRestoreBusy} />
 
           <div className="mt-5 border-t border-[#ece8e0] pt-5" data-archive-section>
             <p className="text-sm font-medium text-[#3d3a34]">归档与存储提醒</p>

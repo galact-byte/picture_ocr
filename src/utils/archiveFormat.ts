@@ -109,12 +109,12 @@ function collectImageRefPaths(manifest: ExportPackage): Map<string, string> {
  * 从已补齐字节（hydrate 后）的文档生成归档文件。任一图片缺字节即拒绝，
  * 以免生成「看起来完整」但少图的归档后再删本地数据。
  */
-export async function buildArchive(input: {
+export async function buildArchiveZip(input: {
   doc: ProjectDocument;
   group: ProjectGroup | null;
   archivedAt: number;
   appVersion: string;
-}): Promise<BuiltArchive> {
+}): Promise<{ zip: JSZip; manifest: ArchiveManifest; imageBytes: number }> {
   const { doc } = input;
   const { zip, manifest: packageManifest } = buildDataPackageZip(doc.meta, doc.categories, doc.assets, doc.profile);
   const paths = collectImageRefPaths(packageManifest);
@@ -162,6 +162,11 @@ export async function buildArchive(input: {
     images,
   };
   zip.file(ARCHIVE_FILE, JSON.stringify(manifest, null, 2));
+  return { zip, manifest, imageBytes };
+}
+
+export async function buildArchive(input: Parameters<typeof buildArchiveZip>[0]): Promise<BuiltArchive> {
+  const { zip, manifest, imageBytes } = await buildArchiveZip(input);
   const blob = await zip.generateAsync({ type: 'blob', mimeType: 'application/zip' });
   return { blob, manifest, imageBytes };
 }
@@ -225,6 +230,11 @@ export async function openArchive(blob: Blob): Promise<OpenedArchive> {
   } catch {
     throw new ArchiveFormatError('归档文件已损坏或不是 ZIP 文件');
   }
+  return openArchiveZip(zip);
+}
+
+/** 已解析的 ZIP 共用相同校验，独立备份无需重复加载整份图片包。 */
+export async function openArchiveZip(zip: JSZip): Promise<OpenedArchive> {
   const archiveFile = zip.file(ARCHIVE_FILE);
   if (!archiveFile) throw new ArchiveFormatError('这不是归档文件（缺少 archive.json），请选择归档时生成的文件');
   const packageFile = zip.file(MANIFEST_FILE);

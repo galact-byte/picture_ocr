@@ -38,11 +38,31 @@ contextBridge.exposeInMainWorld('evidenceWrites', {
 });
 
 contextBridge.exposeInMainWorld('evidenceData', {
+  getBackupRecovery: () => ipcRenderer.invoke('data:get-backup-recovery'),
+  completeBackupRecovery: () => ipcRenderer.invoke('data:complete-backup-recovery'),
   getLocation: () => ipcRenderer.invoke('data:get-location'),
+  confirmMigrationRead: () => ipcRenderer.invoke('data:confirm-migration-read'),
   chooseLocation: () => ipcRenderer.invoke('data:choose-location'),
   resetLocation: () => ipcRenderer.invoke('data:reset-location'),
   deleteBackup: () => ipcRenderer.invoke('data:delete-backup'),
   relaunch: () => ipcRenderer.invoke('data:relaunch'),
+});
+
+contextBridge.exposeInMainWorld('evidenceBackup', {
+  reportExitState: state => ipcRenderer.send('backup:exit-state', state),
+  closeAfterReminder: () => ipcRenderer.invoke('backup:close-approved'),
+  onCloseRequest: listener => { const handler = () => listener(); ipcRenderer.on('backup:confirm-close', handler); return () => ipcRenderer.removeListener('backup:confirm-close', handler); },
+  onCloseCancelled: listener => { const handler = () => listener(); ipcRenderer.on('backup:close-cancelled', handler); return () => ipcRenderer.removeListener('backup:close-cancelled', handler); },
+  getDirectory: libraryId => ipcRenderer.invoke('backup:get-dir', libraryId),
+  readPreferences: libraryId => ipcRenderer.invoke('backup:read-preferences', libraryId),
+  writePreferences: (libraryId, config, expectedRevision) => ipcRenderer.invoke('backup:write-preferences', libraryId, config, expectedRevision),
+  chooseDirectory: libraryId => ipcRenderer.invoke('backup:choose-dir', libraryId),
+  exists: (targetId, name) => ipcRenderer.invoke('backup:exists', targetId, name),
+  writeFile: (targetId, name, bytes) => ipcRenderer.invoke('backup:write', targetId, name, bytes),
+  readFile: (targetId, name) => ipcRenderer.invoke('backup:read', targetId, name),
+  readCatalog: targetId => ipcRenderer.invoke('backup:read-index', targetId),
+  writeCatalog: (targetId, catalog, expectedChecksum) => ipcRenderer.invoke('backup:write-index', targetId, catalog, expectedChecksum),
+  removeFile: (targetId, name) => ipcRenderer.invoke('backup:remove', targetId, name),
 });
 
 contextBridge.exposeInMainWorld('evidenceArchive', {

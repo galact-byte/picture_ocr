@@ -1,4 +1,5 @@
 import { getPendingWriteCount } from './pendingWrites';
+import { backupBlocksUpdate } from './backupService';
 
 const PREPARE = 'PICTURE_OCR_UPDATE_PREPARE';
 const UNLOCK = 'PICTURE_OCR_UPDATE_UNLOCK';
@@ -59,7 +60,7 @@ export function initializeWebUpdater(): void {
     listeners.forEach(listener => listener(state));
     return state;
   };
-  const canInstall = () => readiness.size > 0 && getPendingWriteCount() === 0 && [...readiness].every(listener => listener());
+  const canInstall = () => readiness.size > 0 && !backupBlocksUpdate() && getPendingWriteCount() === 0 && [...readiness].every(listener => listener());
   const freeze = (value: boolean) => {
     frozen = value;
     const root = document.getElementById('root');

@@ -5,16 +5,28 @@ const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { createLanCollectorServer } = require('./lanServer.cjs');
 const dataLocation = require('./dataLocation.cjs');
+const { checkIndexedDBIntegrity } = require('./storageIntegrity.cjs');
 const { createArchiveFiles } = require('./archiveFiles.cjs');
+const { createBackupFiles } = require('./backupFiles.cjs');
 const { createUpdater, createElectronTransport, assertInstallGate } = require('./updater.cjs');
 const { prepareInstaller } = require('./updateInstaller.cjs');
 const crypto = require('node:crypto');
 
+// 文件检查期间及之后只允许一个客户端持有此配置，避免另一个进程同时打开库。
+const ownsInstance = app.requestSingleInstanceLock();
+if (!ownsInstance) app.quit();
 // 必须在 app ready、任何 store 打开之前应用数据目录指针。
-dataLocation.init();
+if (ownsInstance) dataLocation.init();
 
 const indexPath = path.resolve(__dirname, '..', 'dist', 'index.html');
 let mainWindow = null;
+let openingWindow = false;
+app.on('second-instance', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  }
+});
 let lanSession = null;
 const pendingImageSaves = new Map();
 
@@ -23,6 +35,8 @@ const pendingImageSaves = new Map();
 let pendingWriteCount = 0;
 let allowClose = false;
 let closeRequested = false;
+let backupExitState = { busy: false, dirty: false };
+let backupCloseApproved = false;
 let updateInstalling = false;
 let updateCloseAuthorized = false;
 let updateHelper = null;
@@ -185,7 +199,7 @@ function resolveWindowIconPath() {
   return undefined;
 }
 
-function createWindow() {
+function createWindow(recovery = false) {
   const windowIconPath = resolveWindowIconPath();
   const win = new BrowserWindow({
     width: 1280,
@@ -219,6 +233,8 @@ function createWindow() {
   });
   win.webContents.on('render-process-gone', () => { void stopLanSession(); });
   win.webContents.on('will-prevent-unload', () => {
+    backupCloseApproved = false;
+    win.webContents.send('backup:close-cancelled');
     if (updateInstalling) void cancelUpdateInstall('关窗被取消，原程序保持运行，可重新安装更新。');
   });
 
@@ -229,6 +245,11 @@ function createWindow() {
         event.preventDefault();
         void cancelUpdateInstall('保存状态发生变化，已取消安装。请保存完成后重试。');
       }
+      return;
+    }
+    if (!backupCloseApproved && (backupExitState.busy || backupExitState.dirty)) {
+      event.preventDefault();
+      win.webContents.send('backup:confirm-close');
       return;
     }
     if (allowClose || pendingWriteCount === 0) return;
@@ -265,7 +286,7 @@ function createWindow() {
       });
   });
 
-  win.loadFile(indexPath);
+  win.loadFile(indexPath, recovery ? { hash: '/storage-recovery' } : undefined);
   win.on('closed', () => {
     rejectPendingImageSaves('桌面工作台已关闭。');
     if (mainWindow === win) mainWindow = null;
@@ -345,18 +366,25 @@ ipcMain.handle('data:get-location', (event) => {
   if (!isExpectedRenderer(event.sender)) throw new Error('只有主工作台可查询数据存储位置。');
   return dataLocation.getLocationInfo();
 });
+ipcMain.handle('data:confirm-migration-read', event => {
+  if (!isExpectedRenderer(event.sender) || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('只有主工作台顶层页面可确认迁移读库。');
+  return dataLocation.confirmMigrationRead();
+});
 ipcMain.handle('data:choose-location', async (event) => {
   if (!isExpectedRenderer(event.sender)) throw new Error('只有主工作台可更改数据存储位置。');
-  if (updateInstalling) throw new Error('正在准备更新，暂不能更改数据目录。');
+  if (updateInstalling || backupExitState.busy || pendingWriteCount) throw new Error('请等待更新、独立副本及照片保存完成后更改数据目录。');
+  if (dataLocation.getBackupRecovery()) throw new Error('请先完成当前备份恢复，再更改数据目录。');
   return dataLocation.chooseLocation(mainWindow);
 });
 ipcMain.handle('data:reset-location', (event) => {
   if (!isExpectedRenderer(event.sender)) throw new Error('只有主工作台可恢复默认数据存储位置。');
-  if (updateInstalling) throw new Error('正在准备更新，暂不能更改数据目录。');
+  if (updateInstalling || backupExitState.busy || pendingWriteCount) throw new Error('请等待更新、独立副本及照片保存完成后更改数据目录。');
+  if (dataLocation.getBackupRecovery()) throw new Error('请先完成当前备份恢复，再更改数据目录。');
   return dataLocation.resetLocation();
 });
 ipcMain.handle('data:delete-backup', (event) => {
   if (!isExpectedRenderer(event.sender)) throw new Error('只有主工作台可删除数据备份。');
+  if (dataLocation.getBackupRecovery()) throw new Error('恢复期间不能删除原有数据副本。');
   return dataLocation.deleteBackup();
 });
 const archiveFiles = createArchiveFiles({
@@ -377,16 +405,58 @@ ipcMain.handle('archive:read', async (event, targetId, name) => {
 });
 ipcMain.handle('archive:disk-free', (event) => { guardArchive(event); return archiveFiles.diskFree(); });
 
+const backupFiles = createBackupFiles({
+  configDir: path.join(app.getPath('appData'), 'picture-ocr-backups'),
+  showOpenDialog: options => dialog.showOpenDialog(mainWindow, options),
+  getProtectedDirs: () => dataLocation.getProtectedDirectories(),
+});
+function guardBackup(event, writing = false) {
+  if (!isExpectedRenderer(event.sender) || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('只有主工作台顶层页面可操作独立备份。');
+  if (writing && updateInstalling) throw new Error('正在准备更新，暂不能提交独立备份。');
+  if (writing && dataLocation.getBackupRecovery()) throw new Error('恢复尚未结束，不能生成或轮换独立备份。');
+}
+ipcMain.on('backup:exit-state', (event, value) => {
+  try { guardUpdateSender(event); } catch { return; }
+  if (value && typeof value.busy === 'boolean' && typeof value.dirty === 'boolean') backupExitState = { busy: value.busy, dirty: value.dirty };
+});
+ipcMain.handle('backup:close-approved', event => {
+  guardUpdateSender(event);
+  if (backupExitState.busy || pendingWriteCount || pendingImageSaves.size) throw new Error('请等待副本提交及照片保存完成后关闭。');
+  backupCloseApproved = true;
+  mainWindow.close();
+});
+ipcMain.handle('data:get-backup-recovery', event => { guardUpdateSender(event); return dataLocation.getBackupRecovery(); });
+ipcMain.handle('data:complete-backup-recovery', event => {
+  guardUpdateSender(event);
+  if (pendingWriteCount || pendingImageSaves.size || updateInstalling) throw new Error('请等待所有写入完成后结束恢复。');
+  const integrity = checkIndexedDBIntegrity(app.getPath('userData'));
+  if (integrity.status === 'blocked') throw new Error('恢复目标完整性检查未通过，不能进入工作台。');
+  dataLocation.completeBackupRecovery();
+});
+ipcMain.handle('backup:read-preferences', (event, libraryId) => { guardBackup(event); return backupFiles.readPreferences(libraryId); });
+ipcMain.handle('backup:write-preferences', (event, libraryId, config, expectedRevision) => { guardBackup(event, true); return backupFiles.writePreferences(libraryId, config, expectedRevision); });
+ipcMain.handle('backup:get-dir', (event, libraryId) => { guardBackup(event); return backupFiles.getDirectory(libraryId); });
+ipcMain.handle('backup:choose-dir', (event, libraryId) => { guardBackup(event, true); return backupFiles.chooseDirectory(libraryId); });
+ipcMain.handle('backup:exists', (event, targetId, name) => { guardBackup(event); return backupFiles.exists(targetId, name); });
+ipcMain.handle('backup:write', (event, targetId, name, bytes) => { guardBackup(event, true); return backupFiles.writeFile(targetId, name, bytes); });
+ipcMain.handle('backup:read', async (event, targetId, name) => {
+  guardBackup(event);
+  return new Uint8Array(await backupFiles.readFile(targetId, name));
+});
+ipcMain.handle('backup:read-index', (event, targetId) => { guardBackup(event); return backupFiles.readCatalog(targetId); });
+ipcMain.handle('backup:write-index', (event, targetId, catalog, expectedChecksum) => { guardBackup(event, true); return backupFiles.writeCatalog(targetId, catalog, expectedChecksum); });
+ipcMain.handle('backup:remove', (event, targetId, name) => { guardBackup(event, true); return backupFiles.removeFile(targetId, name); });
+
 ipcMain.handle('data:relaunch', (event) => {
   if (!isExpectedRenderer(event.sender)) throw new Error('只有主工作台可重启应用。');
-  if (updateInstalling) throw new Error('正在准备更新，不能并发重启。');
+  if (updateInstalling || backupExitState.busy || backupExitState.dirty || pendingWriteCount || pendingImageSaves.size) throw new Error('请等待写入完成，并确认未备份变更后再重启。');
   // electron-builder portable 运行在临时解压目录，process.execPath 指向临时 exe；
   // app.exit 后 portable 启动器会清理该临时目录，直接 relaunch 会“关了不再打开”。
   // 有 PORTABLE_EXECUTABLE_FILE 时改用真实便携 exe 重启（args 置空，避免转发指向临时目录的旧参数）。
   const portableExe = process.env.PORTABLE_EXECUTABLE_FILE;
   if (portableExe) app.relaunch({ execPath: portableExe, args: [] });
   else app.relaunch();
-  app.exit(0);
+  app.quit();
 });
 
 ipcMain.handle('updates:get-state', event => { guardUpdateSender(event); return updater.getState(); });
@@ -427,24 +497,29 @@ ipcMain.handle('updates:install', async event => {
   }
 });
 
-app.whenReady().then(async () => {
+async function openProtectedWindow() {
+  if (openingWindow || (mainWindow && !mainWindow.isDestroyed())) return;
+  openingWindow = true;
   try {
-    if (!await dataLocation.recoverMissingLocation()) {
-      app.quit();
-      return;
+    if (!await dataLocation.recoverMissingLocation()) { app.quit(); return; }
+    let integrity = checkIndexedDBIntegrity(app.getPath('userData'));
+    while (integrity.status === 'blocked') {
+      if (!await dataLocation.recoverMissingLocation(integrity.reason)) { app.quit(); return; }
+      integrity = checkIndexedDBIntegrity(app.getPath('userData'));
     }
+    const recovering = !!dataLocation.getBackupRecovery();
+    mainWindow = createWindow(recovering);
+    if (!recovering) mainWindow.webContents.once('did-finish-load', () => { void updater.check(); });
   } catch (err) {
-    await dialog.showMessageBox({ type: 'error', title: '无法连接原数据目录', message: `数据目录定位失败，客户端将退出：${err.message}` });
+    await dialog.showMessageBox({ type: 'error', title: '无法连接原数据目录', message: `数据目录检查失败，客户端将退出：${err.message}` });
     app.quit();
-    return;
-  }
-  mainWindow = createWindow();
-  mainWindow.webContents.once('did-finish-load', () => { void updater.check(); });
-  // 备份过期清理放后台，不阻塞启动。
-  setTimeout(() => dataLocation.cleanupExpiredBackup(), 3000);
-
+  } finally { openingWindow = false; }
+}
+app.whenReady().then(async () => {
+  if (!ownsInstance) return;
+  await openProtectedWindow();
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) mainWindow = createWindow();
+    if (BrowserWindow.getAllWindows().length === 0) void openProtectedWindow();
   });
 });
 

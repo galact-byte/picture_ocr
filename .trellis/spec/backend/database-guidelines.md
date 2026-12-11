@@ -145,12 +145,13 @@
 - `needsLocationRecovery(): boolean`、`recoverMissingLocation(): Promise<boolean>`：ready 后、创建任何工作台窗口前定位原目录；false 或异常必须退出。
 - `chooseLocation(window): Promise<DataLocationChangeResult>`：选中目录本身有非空 `IndexedDB` 时返回 `mode: 'connect'`；普通父目录使用 `mode: 'migrate'`，目标为其下 `证据采集数据`。
 - `resetLocation(): DataLocationChangeResult`：执行相同迁移目标检查。
+- `prepareBackupRecovery()` / `getBackupRecovery()` / `completeBackupRecovery()`：在损坏库启动阻断期间，经原生选择器和二次确认将正式指针连到全新空目录；恢复状态持久化，未完成时重启仍只进入专用恢复页面。拒绝非空目标、受保护路径重叠和联接，不复制原损坏目录；完成恢复事务后才允许清除 pending 并正常重启。
 
 ### 3. 数据与跨层契约
 
 - `%APPDATA%/picture_ocr/data-location.json` 固定在默认位置；`dataDir`、`migration.from/to` 必须为绝对路径，`migration.mode` 允许省略（旧迁移）、`migrate` 或 `connect`。
 - `DataLocationChangeResult = { changed, mode?, dataDir?, needRestart?, reason?, error? }` 经 `window.evidenceData` 透传。运行中只写待操作标记；重启且 store 未打开时执行。
-- 重连只更新指针，同时设置 `userData` 和 `sessionData`，不复制数据库文件。已有 `backup` 设置 `preserve: true`；UI 显示保留状态，过期清理跳过它。
+- 重连只更新指针，同时设置 `userData` 和 `sessionData`，不复制数据库文件。新迁移记录程序数据库文件清单与 SHA-256 并校验复制；七天后启动，正式页面读回文档、图片及库级元数据成功，再经受信顶层 IPC `confirmMigrationRead()` 允许清理。主进程复核当前目标、清单、全部源文件摘要及真实路径后仅逐文件删除，不递归删除旧目录；额外文件、独立备份、改动文件和无清单历史副本保留。失败显示原因，手动删除仍走现有确认弹窗；所有删除均校验物理路径和 junction/符号链接，禁止牵连当前数据目录。
 - 目录识别仅确认 `IndexedDB` 非空，不代表其中项目完整或数据库健康。由用户选择真实目录本身，不扫描候选或根据目录名、唯一子目录猜测归属。
 - 指针写入使用同目录临时文件再 rename；写入失败不解除启动阻塞。权限检查仅 stat/access，不创建缺失路径。
 
@@ -173,11 +174,56 @@
 
 ### 6. 必需测试
 
-`npm run verify:data-location` 覆盖目录失效不创建、取消/无效/权限/写配置失败、直连、冲突、源消失、嵌套及备份保护。`npm run build` 后运行 `node scripts/verify-data-location-electron.mjs`：用临时目录和合成原生 IndexedDB，退出后真实重命名，经正式 main/preload 断言定位期间 windowCount=0、原系统显示、图片解码显示、内容保持、持久指针与空库直连。禁止把用户真实材料做成测试夹具或提交。
+`npm run verify:data-location` 覆盖目录失效不创建、取消/无效/权限/写配置失败、直连、冲突、源消失、嵌套及备份保护，并验证清单复制、七天缓冲/读回前置、额外文件保留、历史无清单、文件变更和删除失败。`npm run build` 后运行 `node scripts/verify-data-location-electron.mjs`：用临时目录和合成原生 IndexedDB，退出后真实重命名，经正式 main/preload 断言定位期间 windowCount=0、原系统显示、图片解码显示、内容保持、持久指针与空库直连，并经正式设置发起迁移、重启、模拟七天到期再启动，核对清单旧文件清理、额外文件保留及新库照片解码。禁止把用户真实材料做成测试夹具或提交。
 
 ### 7. 错误与正确
 
 错误：在权限检查中递归创建旧路径，异常后继续打开默认空库，或把两套 LevelDB 目录合并复制。正确：检查已有路径，恢复成功后才创建窗口；重连只改指针，迁移前拒绝占用目标。
+
+## 独立备份文件与桌面 IPC 契约
+
+### 1. 范围与触发
+
+`backupFormat.ts`、`backupRepository.ts` 和 `electron/backupFiles.cjs` 管理库外副本。文件层测试通过不代表模式开关、自动调度或恢复界面已交付。Web 产品目标必须是用户选择的外部目录；OPFS 仅用于隔离测试，不能充当库外备份。
+
+### 2. 接口
+
+- `buildProjectBackup(snapshot, identity)` / `buildLibraryBackup(snapshot, identity)` 生成系统或库级元数据副本；`openBackup(blob)` 校验并读取。
+- `commitBackup(target, built)` 经 `BackupTarget` 提供的文件、账本操作提交，返回写入/未变与警告；不得绕过仓库层直接以“ZIP 已写出”判定成功。
+- 桌面桥 `window.evidenceBackup`：`getDirectory(libraryId)` / `chooseDirectory(libraryId)` 返回 `{ targetId, label, libraryId, drive, sameDriveAsData }` 或未选择状态；后续 `exists/writeFile/readFile/readCatalog/writeCatalog/removeFile` 只接受该目标标识与受限文件名，不接受路径。
+- `writeCatalog(targetId, catalog, expectedChecksum)` 使用旧摘要 CAS；`dataLocation.getProtectedDirectories()` 提供当前、默认、迁移两端、恢复两端及旧副本目录，供每次文件操作动态复核。
+- `readPreferences(libraryId)` / `writePreferences(libraryId, config, expectedRevision)` 在固定默认配置目录保存 `backup-preferences-${libraryId}.json`，校验版本、库身份、模式、字段和连续 revision；以串行 CAS 和临时文件落盘后 rename 提交。未知版本、身份不符、坏 JSON、符号链接均拒绝，不能当成首次使用。
+
+### 3. 数据与跨层契约
+
+- 库和代际身份统一匹配 `/^[a-zA-Z0-9_-]{1,64}$/`；固定专属目录 `证据采集备份-${libraryId}`，只管理自身 `backup-${libraryId}-${generationId}.zip`、`library.json` 和 `index.json`。
+- 位置配置在固定默认配置目录，不随当前数据目录迁移；配置损坏或原目录消失不得静默重建、改用其他目录或新建空账本。
+- `library.json` 确定目录身份，`index.json` 为带摘要的账本。系统、图片、项目组、实际默认预设/不存在状态均校验；库级副本独立保留空组及引导记录。归档系统在读图片前跳过，不自动删除它此前的副本。
+- 新副本独占写入、落盘读回完整校验后才登记；按库内每系统与库级元数据分别保留两代。外来文件不得被账本接管或轮换删除。
+- 主进程仅接受当前正式工作台主框架的备份 IPC；加载相同 preload 的其他实际页面也无权调用。渲染进程不决定任意文件路径，写操作沿用待保存/退出门禁。
+
+### 4. 校验与错误矩阵
+
+| 情况 | 行为 |
+| --- | --- |
+| 数据目录重叠、迁移旧目录、junction/符号链接或身份变化 | 选择或后续操作拒绝，不读写受保护路径 |
+| 未知目标、路径穿越、其他库文件名、已有同名文件 | 拒绝，不覆盖原文件 |
+| 只写未读回、外来文件或旧账本摘要 | 拒绝登记，不覆盖有效账本 |
+| ZIP 内容、目录身份、账本或待删文件校验失败 | 保留现存副本并报告失败/轮换警告 |
+| 请求删光或将同一系统/库级元数据的登记减到两份以下 | 主进程独立拒绝，不仅依赖前端 |
+| 未经账本轮换授权删除，或授权后文件被替换 | 拒绝删除；实际删除前再次核对文件哈希 |
+
+### 5. 正常与边界
+
+正常：系统和库级元数据各写三代，各保留最近两代；重启后从固定配置找到原目录并读回照片。边界：一个系统已损坏不应促使删除它的旧有效副本；新副本提交或轮换失败不能被上层当成整批成功。
+
+### 6. 必需测试
+
+`node scripts/verify-auto-backup.mjs` 覆盖双端快照、格式、仓库与失败分支；`--runtime` 覆盖共享调度、模式切换、历史空库保护及恢复事务，并用同源独立页面持有真实 Web Lock，检查提交等待与持锁页面销毁后的接管，不是双端设置界面验收。源保存事件只广播变更，不在每次保存时重新读取全部图片；实际备份或显式核对再读取快照。`node scripts/verify-backup-files.cjs` 覆盖原生文件边界、偏好 CAS、目录变化、最后两份保护、受控部分写入 ENOSPC 及真实写入子进程中断后重开不接管半成品。构建后跑 `node scripts/verify-data-location-electron.mjs --backup`，经正式 main/preload 与真实文件系统验证系统/元数据轮换、重启读回和其他页面 IPC 拒绝。`--backup-recovery` 额外覆盖物理损坏门禁、正式新目录确认、产品恢复页面读取磁盘 ZIP、恢复、正式重启及照片显示，并核对原损坏目录清单和字节不变。构建后 `node scripts/verify-archive-ui.mjs --backup --desktop-only` 另覆盖真实关闭取消、`beforeunload` 二次拒绝后的提醒恢复、提交中退出等待读回/账本及手动模式关窗不新增副本；原生目录框须整段写入并逐字读回一致后才确认，不能用固定延时假定输入完成。所有破坏性验证仅用 `.trellis/.runtime/` 下的合成隔离数据。
+
+### 7. 错误与正确
+
+错误：前端说“还有两份”便允许主进程任意删文件，或校验后直接删除而不复核被外部替换的文件。正确：主进程验证作用域与保留份数、限定删除授权，实际删除前核对同一文件的哈希；失败时保留副本并报告警告。
 
 ## 恢复数据交付校验
 

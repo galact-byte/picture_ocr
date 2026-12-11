@@ -4,6 +4,11 @@
 
 let pendingCount = 0;
 const listeners = new Set<(pending: number) => void>();
+const successfulWriteListeners = new Set<() => void>();
+export function subscribeSuccessfulWrites(listener: () => void): () => void {
+  successfulWriteListeners.add(listener);
+  return () => { successfulWriteListeners.delete(listener); };
+}
 
 function notify(): void {
   for (const listener of listeners) {
@@ -16,10 +21,13 @@ function notify(): void {
 }
 
 /** 把一次写入纳入统计，原样透传结果与异常。 */
-export function trackWrite<T>(promise: Promise<T>): Promise<T> {
+export function trackWrite<T>(promise: Promise<T>, sourceChange = true): Promise<T> {
   pendingCount += 1;
   notify();
-  return promise.finally(() => {
+  return promise.then(value => {
+    if (sourceChange) for (const listener of successfulWriteListeners) { try { listener(); } catch { /* 已提交的数据不因通知失败而回滚。 */ } }
+    return value;
+  }).finally(() => {
     pendingCount = Math.max(0, pendingCount - 1);
     notify();
   });
@@ -38,6 +46,14 @@ export function subscribePendingWrites(listener: (pending: number) => void): () 
   return () => {
     listeners.delete(listener);
   };
+}
+
+export function waitForPendingWrites(): Promise<void> {
+  if (!hasPendingWrites()) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const unsubscribe = subscribePendingWrites(pending => { if (pending === 0) { clearTimeout(timer); unsubscribe(); resolve(); } });
+    const timer = setTimeout(() => { unsubscribe(); reject(new Error('保存仍未完成，客户端将保持打开，请稍后重试。')); }, 120000);
+  });
 }
 
 /**

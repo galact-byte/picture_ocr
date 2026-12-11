@@ -188,6 +188,14 @@ dispatch({ type: 'REORDER_ITEMS', payload: { assetId: asset.id, itemIds } });
 - **持久存储**：`main.tsx` 启动时 `requestPersistence()`，存储设置用 `getPersistenceState()` 只查询不重复申请。
 - **验证**：`verify:storage-reminder`、`verify:storage-stats`、`verify-lan-group-snapshot.mjs`（已归档排除），界面双端 `npm run build` 后 `verify:archive-ui`。
 
+## 独立目录备份与恢复状态
+
+- `backupConfig.ts` 保存独立库身份与 manual/auto 配置，默认手动；Web 目录句柄放独立控制库，桌面偏好经主进程固定目录及 revision CAS 保存。选择目录不等于启用自动，权限取消或保存失败不得显示已启用。
+- `backupService.ts` 共用手动/自动执行器；源事务真正提交后由 `pendingWrites.ts` 的成功写入订阅广播 dirty，不为每次编辑重新读取全库图片。副本文件提交不能再广播为源保存；自动队列每项之间复核模式与 revision，关闭后仅安全完成当前项，手动任务继续。
+- 正在提交的副本经 `trackWrite`，`useBackupLifecycle` 另外保护整个备份作业和自动模式的未备份变更。确认关闭/重启后立即同步放行状态；关闭被取消须经正式 preload 通知恢复调度和提醒，不能遗留已放行标记。
+- `restoreBackup()` 对系统采用 projects/summaries/images/projectGroups/settings 同事务的只增不覆盖恢复：已有系统默认跳过，组或图片身份冲突中止；任一写入失败全部回滚。库级副本可独立恢复空组、实际默认预设及引导记录；已有设置保留。恢复完成后只读复核历史标记，读取失败不伪称数据库回滚。
+- `StorageStartupGuard` 检测的是浏览器引擎恢复之后的历史空库，不是 Web 物理清库前保护。桌面损坏启动进入专用恢复窗口，由正式 dataLocation 切到新目录后才打开 IndexedDB；不能先创建普通工作台或复制损坏库。
+
 ## 工作台响应式 UI 状态
 
 `WorkspaceLayout` 独立持有媒体查询、导航开关与焦点/inert 生命周期；只包装原工具栏回调，不迁移 AppContent 的 LAN/保存职责。单 Sidebar 实例跨断点保留草稿和 `sidebar-width`，新增或重命名的未确认输入不得因切宽度被 blur 自动提交。具体布局、内层确认独立焦点和回归命令见 [组件规范](./component-guidelines.md#工作台窄屏布局与模态生命周期)。

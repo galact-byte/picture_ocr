@@ -14,7 +14,10 @@ import { createDefaultMeta, createPresetAssets } from '../data/defaults';
 import { DEFAULT_PRESET, GENERIC_PROFILE, LEGACY_PROFILE, cloneProfile, normalizeProfile, parsePreset, legacyPresetFromDocument } from './preset';
 import { recordError } from './errorLog';
 import { trackWrite } from './pendingWrites';
+import type { OpenedBackup } from './backupFormat';
+import { hasLibraryHistory, inspectStorageHistory } from './storageHistory';
 import { createEmptyRepairReport, planSummaryRepair, type SummaryRepairReport } from './summaryRepair';
+import { validateBackupDocument, validateBackupGroup, validateBackupPreset, validateLibraryBackupSnapshot, type LibraryBackupSnapshot } from './backupValidation';
 import {
   IMAGES_PROJECT_INDEX,
   IMAGES_STORE_NAME,
@@ -73,7 +76,7 @@ function withTimeout<T>(op: Promise<T>, label: string, timeoutMs = DB_OP_TIMEOUT
   });
 }
 
-function openDB(signal?: AbortSignal): Promise<IDBDatabase> {
+function openDB(signal?: AbortSignal, confirmedRecovery = false): Promise<IDBDatabase> {
   return new Promise<IDBDatabase>((resolve, reject) => {
     let settled = false;
     const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', cancel); };
@@ -90,8 +93,15 @@ function openDB(signal?: AbortSignal): Promise<IDBDatabase> {
     if (signal?.aborted) { cancel(); return; }
     let request: IDBOpenDBRequest;
     try { request = indexedDB.open(DB_NAME, DB_VERSION); } catch (error) { fail(error); return; }
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = (event) => {
       if (settled) { request.transaction?.abort(); return; }
+      try {
+        if (event.oldVersion === 0 && !confirmedRecovery && hasLibraryHistory()) {
+          request.transaction?.abort();
+          fail(new Error('检测到历史数据但数据库正在被重新创建，已停止写入。请从存储保护入口恢复备份。'));
+          return;
+        }
+      } catch (error) { request.transaction?.abort(); fail(error); return; }
       // 升级事务里只做「建表 / 建索引」等结构变更，绝不遍历数据。
       // 任何在 versionchange 事务回调里抛出的异常都会中止整个升级并回滚版本，
       // 使 DB 永久卡在旧版本、之后每次 open 都重跑并再次崩溃（v0.6.0 摘要回填游标即因坏记录读 .id 抛错触发此问题）。
@@ -433,7 +443,7 @@ function openDiagnosticsDB(): Promise<IDBDatabase> {
 }
 
 /** 有界只读事务：异常/超时中止事务并释放连接，不触发修复。 */
-function diagnosticRead<T>(db: IDBDatabase, stores: string[], read: (tx: IDBTransaction) => () => T): Promise<T> {
+function diagnosticRead<T>(db: IDBDatabase, stores: string[], read: (tx: IDBTransaction) => () => T, timeoutMs = DB_OP_TIMEOUT_MS): Promise<T> {
   return new Promise((resolve, reject) => {
     let tx: IDBTransaction | undefined;
     let settled = false;
@@ -445,7 +455,7 @@ function diagnosticRead<T>(db: IDBDatabase, stores: string[], read: (tx: IDBTran
       db.close();
       reject(error);
     };
-    const timer = setTimeout(() => fail(new Error('诊断读取超时')), DB_OP_TIMEOUT_MS);
+    const timer = setTimeout(() => fail(new Error('诊断读取超时')), timeoutMs);
     try {
       tx = db.transaction(stores, 'readonly');
       const result = read(tx);
@@ -465,12 +475,197 @@ function diagnosticRead<T>(db: IDBDatabase, stores: string[], read: (tx: IDBTran
   });
 }
 
+export interface ProjectBackupSnapshot {
+  document: ProjectDocument;
+  images: StoredImage[];
+  group: ProjectGroup | null;
+  /** null 明确表示原库未保存默认预设，不使用内置默认值替代。 */
+  defaultPreset: { id: 'defaultPreset'; preset: ProjectPreset } | null;
+}
+
+export type ProjectBackupReadResult =
+  | { status: 'archived'; projectId: string }
+  | { status: 'ready'; snapshot: ProjectBackupSnapshot };
+
+/** 不升级、不迁移、不补摘要；一个系统的所有备份输入来自同一只读事务。 */
+export async function readProjectBackupSnapshot(projectId: string): Promise<ProjectBackupReadResult> {
+  const db = await openDiagnosticsDB();
+  let failure: unknown;
+  const stores = [PROJECTS_STORE_NAME, IMAGES_STORE_NAME, PROJECT_GROUPS_STORE_NAME, SETTINGS_STORE_NAME]
+    .filter(name => db.objectStoreNames.contains(name));
+  return diagnosticRead(db, stores, tx => {
+    const docRequest = tx.objectStore(PROJECTS_STORE_NAME).get(projectId);
+    let result: ProjectBackupReadResult | undefined;
+    let groupRequest: IDBRequest | undefined;
+    let presetRequest: IDBRequest | undefined;
+    const imageRequests: { imageId: string; request: IDBRequest }[] = [];
+    docRequest.onsuccess = () => {
+      try {
+        const raw: unknown = docRequest.result;
+        if (!raw || typeof raw !== 'object' || !('id' in raw) || raw.id !== projectId) {
+          throw new Error(`系统 ${projectId} 文档不存在或无效`);
+        }
+        if ('archive' in raw && raw.archive !== undefined && raw.archive !== null) {
+          if (!normalizeArchiveInfo(raw.archive)) throw new Error(`系统 ${projectId} 归档标记无效`);
+          result = { status: 'archived', projectId };
+          return;
+        }
+        validateBackupDocument(raw, projectId);
+        result = { status: 'ready', snapshot: { document: raw, images: [], group: null, defaultPreset: null } };
+        if (raw.groupId) groupRequest = tx.objectStore(PROJECT_GROUPS_STORE_NAME).get(raw.groupId);
+        if (stores.includes(SETTINGS_STORE_NAME)) presetRequest = tx.objectStore(SETTINGS_STORE_NAME).get(DEFAULT_PRESET_KEY);
+        for (const asset of raw.assets) for (const item of asset.items) for (const image of item.images) {
+          const inline = buildStoredImage(projectId, image);
+          if (inline) result.snapshot.images.push(inline);
+          else imageRequests.push({ imageId: image.id, request: tx.objectStore(IMAGES_STORE_NAME).get(imageRecordKey(projectId, image.id)) });
+        }
+      } catch (error) { failure = error; tx.abort(); }
+    };
+    return () => {
+      if (!result) throw new Error(`系统 ${projectId} 快照读取未完成`);
+      if (result.status === 'archived') return result;
+      const snapshot = result.snapshot;
+      if (groupRequest) {
+        const group: unknown = groupRequest.result;
+        validateBackupGroup(group);
+        if (group.id !== snapshot.document.groupId) throw new Error(`系统 ${projectId} 原项目组缺失或无效`);
+        snapshot.group = group;
+      }
+      if (presetRequest?.result !== undefined) {
+        const preset: unknown = presetRequest.result;
+        validateBackupPreset(preset);
+        if (preset === null) throw new Error('默认预设记录无效');
+        snapshot.defaultPreset = preset;
+      }
+      for (const { imageId, request } of imageRequests) {
+        const stored: StoredImage | undefined = request.result;
+        if (!stored || stored.key !== imageRecordKey(projectId, imageId) || stored.projectId !== projectId || stored.imageId !== imageId) {
+          throw new Error(`系统 ${projectId} 图片缺失或归属错误：${imageId}`);
+        }
+        snapshot.images.push(stored);
+      }
+      for (const image of snapshot.images) {
+        if (typeof image.data !== 'string' || !/^data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/]+={0,2}$/.test(image.data)) {
+          throw new Error(`系统 ${projectId} 图片字节无效：${image.imageId}`);
+        }
+      }
+      return result;
+    };
+  }, DB_DOC_TIMEOUT_MS).catch(error => {
+    const reason = failure ?? error;
+    recordError({ type: 'manual', message: `备份快照失败（${projectId}）：${reason instanceof Error ? reason.message : String(reason)}`, context: 'db:backupSnapshot' });
+    throw reason;
+  });
+}
+
+/** 枚举权威文档主键，不经过摘要修复或图片迁移。 */
+export async function listBackupProjectIds(): Promise<string[]> {
+  const db = await openDiagnosticsDB();
+  return new Promise((resolve, reject) => {
+    if (!db.objectStoreNames.contains(PROJECTS_STORE_NAME)) { db.close(); resolve([]); return; }
+    const tx = db.transaction(PROJECTS_STORE_NAME, 'readonly');
+    const request = tx.objectStore(PROJECTS_STORE_NAME).getAllKeys();
+    const timer = setTimeout(() => { try { tx.abort(); } catch { /* 已结束。 */ } }, DB_DOC_TIMEOUT_MS);
+    tx.oncomplete = () => { clearTimeout(timer); db.close(); resolve(request.result.map(String)); };
+    tx.onabort = () => { clearTimeout(timer); db.close(); reject(tx.error || new Error('备份系统列表读取失败')); };
+  });
+}
+
+export interface BackupRestoreResult { status: 'restored' | 'skipped'; message: string }
+/** 仅由已校验预览后的确认操作调用；同一系统、图片及摘要要么全部提交，要么全部回滚。 */
+export async function restoreBackup(opened: OpenedBackup, options: { restoreDefaultPreset: boolean }): Promise<BackupRestoreResult> {
+  const manifest = opened.manifest;
+  const project = manifest.kind === 'project' ? manifest.project : null;
+  if (project) {
+    validateBackupDocument(project.document, project.document.id);
+    if (project.group) validateBackupGroup(project.group);
+    if ((project.document.groupId ?? null) !== (project.group?.id ?? null)) throw new Error('副本的项目组归属不一致');
+    validateBackupPreset(project.defaultPreset);
+    const ids = collectImageRefs(project.document);
+    if (ids.length !== opened.images.length || new Set(opened.images.map(image => image.imageId)).size !== ids.length
+      || opened.images.some(image => !ids.includes(image.imageId) || image.projectId !== project.document.id || image.key !== imageRecordKey(project.document.id, image.imageId) || !/^data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/]+={0,2}$/.test(image.data))) throw new Error('副本图片集合不完整或归属错误');
+  } else if (manifest.kind === 'library') validateLibraryBackupSnapshot(manifest.metadata);
+  else throw new Error('不支持的副本类型');
+  const db = await openDB(undefined, true);
+  return trackWrite(new Promise<BackupRestoreResult>((resolve, reject) => {
+    const tx = db.transaction([PROJECTS_STORE_NAME, PROJECT_SUMMARIES_STORE_NAME, IMAGES_STORE_NAME, PROJECT_GROUPS_STORE_NAME, SETTINGS_STORE_NAME], 'readwrite');
+    const groups = project ? (project.group ? [project.group] : []) : manifest.kind === 'library' ? manifest.metadata.groups : [];
+    const settings = tx.objectStore(SETTINGS_STORE_NAME);
+    const groupStore = tx.objectStore(PROJECT_GROUPS_STORE_NAME);
+    const docRequest = project ? tx.objectStore(PROJECTS_STORE_NAME).get(project.document.id) : null;
+    const groupRequests = groups.map(group => groupStore.get(group.id));
+    const presetRequest = settings.get(DEFAULT_PRESET_KEY);
+    const onboardingRequest = settings.get(LEGACY_PRESET_ONBOARDING_KEY);
+    const reads = [...(docRequest ? [docRequest] : []), ...groupRequests, presetRequest, onboardingRequest];
+    let remaining = reads.length;
+    let failure: unknown;
+    let result: BackupRestoreResult = { status: 'restored', message: '已恢复且未覆盖已有数据。' };
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; try { tx.abort(); } catch { /* 以真实终态结算。 */ } }, DB_DOC_TIMEOUT_MS);
+    const apply = () => {
+      try {
+        if (docRequest && docRequest.result !== undefined) { result = { status: 'skipped', message: '同 ID 系统已存在，未覆盖；如需补图请使用原数据包合并导入。' }; return; }
+        if (project && groupRequests.some((request, index) => request.result !== undefined && JSON.stringify(request.result) !== JSON.stringify(groups[index]))) {
+          result = { status: 'skipped', message: '已有同 ID 项目组与副本内容冲突，未恢复此系统，请先核对归属。' }; return;
+        }
+        const conflicts: string[] = [];
+        groups.forEach((group, index) => {
+          if (groupRequests[index].result === undefined) groupStore.add(group);
+          else if (JSON.stringify(groupRequests[index].result) !== JSON.stringify(group)) conflicts.push(group.projectName);
+        });
+        const preset = project ? project.defaultPreset : manifest.kind === 'library' ? manifest.metadata.defaultPreset : null;
+        if (options.restoreDefaultPreset && preset && presetRequest.result === undefined) settings.add(preset);
+        if (options.restoreDefaultPreset && preset && presetRequest.result !== undefined && JSON.stringify(presetRequest.result) !== JSON.stringify(preset)) conflicts.push('默认预设');
+        if (manifest.kind === 'library' && manifest.metadata.legacyPresetOnboarding && onboardingRequest.result === undefined) settings.add(manifest.metadata.legacyPresetOnboarding);
+        if (project) {
+          tx.objectStore(PROJECTS_STORE_NAME).add(project.document);
+          tx.objectStore(PROJECT_SUMMARIES_STORE_NAME).add(toProjectSummary(project.document));
+          for (const image of opened.images) tx.objectStore(IMAGES_STORE_NAME).add(image);
+        }
+        if (conflicts.length) result.message = `已恢复无冲突内容；保留已有的${conflicts.join('、')}。`;
+      } catch (error) { failure = error; tx.abort(); }
+    };
+    for (const request of reads) request.onsuccess = () => { if (--remaining === 0) apply(); };
+    tx.oncomplete = () => {
+      clearTimeout(timer); db.close();
+      void inspectStorageHistory(true).then(warning => {
+        if (warning) {
+          recordError({ type: 'manual', message: warning, context: 'db:restoreBackup:history' });
+          result.message += ` 历史标记核对失败：${warning}`;
+        }
+        resolve(result);
+      });
+    };
+    tx.onabort = () => { clearTimeout(timer); db.close(); const error = failure || tx.error || new Error(timedOut ? '恢复事务超时并已中止' : '恢复事务中止'); recordError({ type: 'manual', message: String(error), context: 'db:restoreBackup' }); reject(error); };
+  }));
+}
+
+/** 库级副本也覆盖空组及未保存默认预设的状态，不触发普通列表修复。 */
+export async function readLibraryBackupSnapshot(): Promise<LibraryBackupSnapshot> {
+  const db = await openDiagnosticsDB();
+  const stores = [PROJECT_GROUPS_STORE_NAME, SETTINGS_STORE_NAME].filter(name => db.objectStoreNames.contains(name));
+  return diagnosticRead(db, stores, tx => {
+    const groups = stores.includes(PROJECT_GROUPS_STORE_NAME) ? tx.objectStore(PROJECT_GROUPS_STORE_NAME).getAll() : undefined;
+    const settings = stores.includes(SETTINGS_STORE_NAME) ? tx.objectStore(SETTINGS_STORE_NAME) : undefined;
+    const preset = settings?.get(DEFAULT_PRESET_KEY);
+    const onboarding = settings?.get(LEGACY_PRESET_ONBOARDING_KEY);
+    return () => {
+      const result = { groups: groups?.result ?? [], defaultPreset: preset?.result === undefined ? null : preset.result, legacyPresetOnboarding: onboarding?.result === undefined ? null : onboarding.result };
+      validateLibraryBackupSnapshot(result);
+      return result;
+    };
+  }).catch(error => {
+    recordError({ type: 'manual', message: `库级备份快照失败：${error instanceof Error ? error.message : String(error)}`, context: 'db:libraryBackupSnapshot' });
+    throw error;
+  });
+}
+
 export async function listDiagnosticProjectGroups(): Promise<ProjectGroupSummary[]> {
   const db = await openDiagnosticsDB();
   return diagnosticRead(db, [PROJECT_SUMMARIES_STORE_NAME, PROJECT_GROUPS_STORE_NAME], (tx) => {
     const summaries = tx.objectStore(PROJECT_SUMMARIES_STORE_NAME).getAll();
     const groups = tx.objectStore(PROJECT_GROUPS_STORE_NAME).getAll();
-    return () => groupProjectSummaries(groups.result.map(normalizeProjectGroup), summaries.result.map(normalizeSummary));
+    return () => groupProjectSummaries(normalizeReadRecords(groups.result, normalizeProjectGroup, '诊断项目组'), normalizeReadRecords(summaries.result, normalizeSummary, '诊断系统列表'));
   });
 }
 
@@ -619,6 +814,23 @@ export function normalizeProjectGroup(group: Partial<ProjectGroup> & { id?: stri
   };
 }
 
+function normalizeReadRecords<T extends { id: string }>(records: unknown[], normalize: (record: T) => T, label: string): T[] {
+  const values: T[] = [];
+  records.forEach((raw, index) => {
+    let id = `索引 ${index}`;
+    try {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !('id' in raw) || typeof raw.id !== 'string' || !raw.id) {
+        throw new Error('记录缺少有效 ID');
+      }
+      id = raw.id;
+      values.push(normalize(raw as T));
+    } catch (error) {
+      recordError({ type: 'manual', message: `${label} 跳过无效记录（${id}）：${error instanceof Error ? error.message : String(error)}`, context: 'db:recordIsolation' });
+    }
+  });
+  return values;
+}
+
 export async function listProjects(): Promise<ProjectSummary[]> {
   await migrateLegacyProjectIfNeeded();
   await ensureSummariesSynced();
@@ -628,9 +840,7 @@ export async function listProjects(): Promise<ProjectSummary[]> {
     const request = tx.objectStore(PROJECT_SUMMARIES_STORE_NAME).getAll();
     request.onsuccess = () => {
       db.close();
-      resolve((request.result as ProjectSummary[])
-        .map(normalizeSummary)
-        .sort((a, b) => b.updatedAt - a.updatedAt));
+      resolve(normalizeReadRecords(request.result, normalizeSummary, '系统列表').sort((a, b) => b.updatedAt - a.updatedAt));
     };
     request.onerror = () => {
       db.close();
@@ -649,8 +859,8 @@ export async function listProjectGroups(): Promise<ProjectGroupSummary[]> {
     const groupsRequest = tx.objectStore(PROJECT_GROUPS_STORE_NAME).getAll();
     tx.oncomplete = () => {
       db.close();
-      const systems = (summariesRequest.result as ProjectSummary[]).map(normalizeSummary);
-      const groups = (groupsRequest.result as ProjectGroup[]).map(normalizeProjectGroup);
+      const systems = normalizeReadRecords(summariesRequest.result, normalizeSummary, '系统列表');
+      const groups = normalizeReadRecords(groupsRequest.result, normalizeProjectGroup, '项目组列表');
       resolve(groupProjectSummaries(groups, systems));
     };
     tx.onerror = () => {
@@ -875,7 +1085,12 @@ export async function loadProject(projectId: string, options: { migrateLegacy?: 
     const request = tx.objectStore(PROJECTS_STORE_NAME).get(projectId);
     request.onsuccess = () => {
       db.close();
-      resolve(request.result ? normalizeProjectDocument(request.result) : null);
+      try {
+        const raw: unknown = request.result;
+        if (raw === undefined) { resolve(null); return; }
+        if (!isInspectableProject(raw) || raw.id !== projectId) throw new Error(`系统 ${projectId} 文档无效，未加载空白项目`);
+        resolve(normalizeProjectDocument(raw));
+      } catch (error) { reject(error); }
     };
     request.onerror = () => { db.close(); reject(request.error); };
   }), 'loadProject', DB_DOC_TIMEOUT_MS);
@@ -888,7 +1103,12 @@ export async function loadProjectGroup(groupId: string): Promise<ProjectGroup | 
     const request = tx.objectStore(PROJECT_GROUPS_STORE_NAME).get(groupId);
     request.onsuccess = () => {
       db.close();
-      resolve(request.result ? normalizeProjectGroup(request.result) : null);
+      try {
+        const raw: unknown = request.result;
+        if (raw === undefined) { resolve(null); return; }
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !('id' in raw) || raw.id !== groupId) throw new Error(`项目组 ${groupId} 记录无效`);
+        resolve(normalizeProjectGroup({ ...raw, id: groupId }));
+      } catch (error) { reject(error); }
     };
     request.onerror = () => { db.close(); reject(request.error); };
   }), 'loadProjectGroup');
@@ -947,7 +1167,13 @@ export async function resolveImageData(projectId: string, image: ImageData): Pro
     const request = tx.objectStore(IMAGES_STORE_NAME).get(imageRecordKey(projectId, image.id));
     request.onsuccess = () => {
       db.close();
-      resolve((request.result as StoredImage | undefined)?.data ?? null);
+      try {
+        const stored: StoredImage | undefined = request.result;
+        if (stored === undefined) { resolve(null); return; }
+        if (!stored || stored.key !== imageRecordKey(projectId, image.id) || stored.projectId !== projectId || stored.imageId !== image.id
+          || typeof stored.data !== 'string' || !stored.data) throw new Error(`系统 ${projectId} 图片记录无效：${image.id}`);
+        resolve(stored.data);
+      } catch (error) { reject(error); }
     };
     request.onerror = () => { db.close(); reject(request.error); };
   }), 'resolveImageData');
@@ -1599,6 +1825,10 @@ function getGroupUpdatedAt(summary: ProjectGroupSummary): number {
 }
 
 function normalizeMeta(meta: Partial<ProjectMeta> | undefined): ProjectMeta {
+  if (meta !== undefined && (!meta || typeof meta !== 'object' || Array.isArray(meta)
+    || !['projectCode', 'projectName', 'unitName', 'systemName', 'reportDate'].every(key => Reflect.get(meta, key) === undefined || typeof Reflect.get(meta, key) === 'string'))) {
+    throw new Error('项目元数据字段无效');
+  }
   const legacyMeta = meta as (Partial<ProjectMeta> & { evaluator?: string }) | undefined;
   const defaults = createDefaultMeta();
   return {

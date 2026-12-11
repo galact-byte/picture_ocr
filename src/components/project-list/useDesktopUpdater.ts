@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { backupBlocksUpdate, resumeBackupScheduling } from '../../utils/backupService';
 import { getPendingWriteCount } from '../../utils/pendingWrites';
 
 export function useDesktopUpdater(busy: boolean) {
@@ -18,7 +19,7 @@ export function useDesktopUpdater(busy: boolean) {
     let received = false;
     const unsubscribe = bridge.onState(next => { received = true; setState(next); setActionError(''); });
     const unsubscribeReadiness = bridge.onReadinessRequest(() => mountedRef.current && !busyRef.current
-      && getPendingWriteCount() === 0 && ['', '#', '#/'].includes(location.hash)
+      && !backupBlocksUpdate() && getPendingWriteCount() === 0 && ['', '#', '#/'].includes(location.hash)
       && !document.querySelector('[role="dialog"]:not([data-desktop-update-dialog])'));
     void bridge.getState().then(next => { if (mountedRef.current && !received) setState(next); }).catch(() => {
       if (mountedRef.current) setActionError('无法查询桌面更新状态，请重新打开窗口。');
@@ -35,7 +36,7 @@ export function useDesktopUpdater(busy: boolean) {
     if (action === 'cancel') { await bridge.cancel().catch(() => { if (mountedRef.current) setActionError('取消下载失败，请重试。'); }); return; }
     actionRef.current = true; setActionError('');
     try { await bridge[action](); }
-    catch (error) { if (mountedRef.current) setActionError(error instanceof Error ? error.message : '更新操作失败，请重试。'); }
+    catch (error) { if (action === 'install') resumeBackupScheduling(); if (mountedRef.current) setActionError(error instanceof Error ? error.message : '更新操作失败，请重试。'); }
     finally { actionRef.current = false; }
   }, [bridge]);
   const show = useCallback(() => {

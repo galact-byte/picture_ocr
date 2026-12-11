@@ -1,0 +1,14 @@
+{"file":".trellis/spec/backend/index.md","reason":"数据库、Electron 和存储层规范入口"}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"原记录保留、迁移、图片与待保存写入契约"}
+{"file":".trellis/spec/backend/directory-structure.md","reason":"主进程、文件系统桥与验证脚本的归属"}
+{"file":".trellis/spec/backend/error-handling.md","reason":"文件和数据库异常必须可见，不回落空库"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"隔离目录、正式入口和存储回归要求；旧自动清理规范在本任务中更新"}
+{"file":".trellis/spec/backend/desktop-updates.md","reason":"备份生命周期不得绕过退出和更新的源数据保存保护"}
+{"file":".trellis/spec/frontend/index.md","reason":"现有前端结构与组件规范入口"}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"复用存储弹窗、按钮和中文反馈，不引入另一套界面风格"}
+{"file":".trellis/spec/frontend/hook-guidelines.md","reason":"备份计时器、权限订阅和异步生命周期清理"}
+{"file":".trellis/spec/frontend/state-management.md","reason":"跨页面和窗口状态、错误状态与真实持久化结果一致"}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"版本化备份清单、IPC 和恢复输入验证"}
+{"file":".trellis/spec/guides/code-reuse-thinking-guide.md","reason":"优先复用 ZIP、归档目录和图片完整性能力"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"核对两端目录、快照、落盘、校验和恢复数据流"}
+{"file":".trellis/tasks/12-10-storage-corruption-protection/research/storage-corruption.md","reason":"真实损坏实验、已存在隔离能力与 Web 权限边界"}

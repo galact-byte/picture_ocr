@@ -53,8 +53,9 @@ git diff --check
 
 ## 存储位置与导出保存（缓解 C 盘膨胀）
 
-- 桌面版数据目录可迁移：主进程 `electron/dataLocation.cjs` 管理“指针/数据本体分离”（`%APPDATA%\<应用名>\data-location.json` 只存路径），在 `app.whenReady()` 之前 `init()` 应用指针；目录复制在“下次启动、store 未打开前”进行（运行中只写 migration 标记并重启），避免复制占用中的 IndexedDB。旧数据作“临时备份”保留默认 7 天后自动清理；重新连接已有目录后历史备份设置 `preserve: true`，不再自动清理。路径恢复与防覆盖遵守 [桌面数据目录契约](../backend/database-guidelines.md#桌面数据目录重连与迁移契约)。新增数据目录 IPC 走 `window.evidenceData`（preload 桥接），主进程侧沿用 `isExpectedRenderer` 校验。
+- 桌面版数据目录可迁移：主进程 `electron/dataLocation.cjs` 管理“指针/数据本体分离”（`%APPDATA%\<应用名>\data-location.json` 只存路径），在 `app.whenReady()` 之前 `init()` 应用指针；目录复制在“下次启动、store 未打开前”进行（运行中只写 migration 标记并重启），避免复制占用中的 IndexedDB。迁移旧副本保留七天缓冲期，复制校验及新库正式读回核验通过后，仅自动清理迁移清单内 SHA-256 未变化的旧程序数据库文件，不递归删除整个旧目录；额外文件、独立备份、已改动文件及无清单历史副本保留。手动整份删除经现有确认弹窗后执行，并复核物理路径以保护当前库。路径恢复与防覆盖遵守 [桌面数据目录契约](../backend/database-guidelines.md#桌面数据目录重连与迁移契约)。新增数据目录 IPC 走 `window.evidenceData`（preload 桥接），主进程侧沿用 `isExpectedRenderer` 校验。
 - 修改数据目录启动/迁移逻辑后，先运行 `npm run build`，再运行 `npm run verify:data-location` 和 `node scripts/verify-data-location-electron.mjs`；后者在合成隔离库上实际重命名目录，经正式 main/preload 验证取消/无效目录不会打开窗口、重连后列表显示及图片解码显示、持久指针与空库重连。原生目录选择器由受控选择替代，截图及报告保存在 `.trellis/.runtime/data-location-qa/`。
+- 独立备份真实目录回归运行 `node scripts/verify-archive-ui.mjs --backup`。Windows 原生目录框先核对隔离进程与窗口，再向文件夹 Edit 控件（ID 1152）发送 `WM_SETTEXT` 写入完整路径，以 `WM_GETTEXT` 逐字读回一致后才点击选择；不一致立即失败，不推进授权。逐字 SendKeys 曾将长路径截在 `.trellis/.ru`，不能把输入不完整归因于焦点丢失。成功证据须包含原生权限确认、目标磁盘实际 ZIP 与重载后授权复用，不能以 OPFS、模拟句柄或仅修改控件文本替代。
 - 导出落盘走普通浏览器下载（`<a download>`），保存位置交给浏览器/企业策略决定。（曾试验 `showSaveFilePicker` 导出选目录开关，因与浏览器/强制策略的“下载前询问位置”重叠、对用户无增益而移除。）Web 用量展示用 `src/utils/storageEstimate.ts`。
 - “存储设置”入口（`src/components/StorageSettingsDialog.tsx`）环境自适应：有 `window.evidenceData` → 桌面迁移 UI；否则 → Web 用量展示。两端共有持久存储状态、数据所在磁盘剩余、按占用排序的系统清单、提醒阈值与归档入口（规则见 [状态管理·已归档系统与存储提醒](./state-management.md)）。
 

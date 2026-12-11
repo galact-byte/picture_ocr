@@ -9,19 +9,71 @@
 const { app, dialog } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 
 const CONFIG_FILE = 'data-location.json';
 const DATA_SUBDIR = '证据采集数据';
 // 改名前迁移到自定义位置的数据仍在旧子目录名下，备份清理必须仍能识别。
 const LEGACY_DATA_SUBDIRS = ['测评证据采集数据'];
-const BACKUP_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // 备份保留 7 天
-const DAY_MS = 24 * 60 * 60 * 1000;
 // 复制时跳过的无关/易锁定缓存目录，以及指针本体（指针只应存在于默认位置）。
 const COPY_SKIP = new Set(['GPUCache', 'Code Cache', 'DawnCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'logs', CONFIG_FILE]);
 
 let defaultUserData = null; // 默认 userData（%APPDATA%\<应用名>），启动早期捕获，后续不变
 let startupWarning = null;
 let recoveryRequired = false;
+let migrationReadConfirmed = false;
+const CLEANUP_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
+const MANAGED_ROOTS = ['IndexedDB/file__0.indexeddb.leveldb', 'IndexedDB/file__0.indexeddb.blob', 'Local Storage/leveldb'];
+
+function assertNoLinks(file) {
+  let cursor = path.resolve(file);
+  while (true) {
+    try {
+      if (fs.lstatSync(cursor).isSymbolicLink()) throw new Error('迁移清理路径及祖先不能是符号链接或目录联接。');
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+}
+
+function managedFile(relative) {
+  if (typeof relative !== 'string' || relative.includes('\\') || relative.split('/').some(part => !part || part === '.' || part === '..')) return false;
+  for (const root of MANAGED_ROOTS) {
+    if (!relative.startsWith(`${root}/`)) continue;
+    const name = relative.slice(root.length + 1);
+    return root.endsWith('.blob') ? /^[0-9a-f]+\/[0-9a-f]+\/[0-9a-f]+$/.test(name)
+      : /^(CURRENT|LOCK|LOG(?:\.old)?|MANIFEST-\d+|\d+\.(?:ldb|sst|log|dbtmp))$/.test(name);
+  }
+  return false;
+}
+
+function digestFile(file) {
+  assertNoLinks(file);
+  const fd = fs.openSync(file, 'r');
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw new Error('迁移清单只能包含普通文件。');
+    const hash = crypto.createHash('sha256');
+    const buffer = Buffer.allocUnsafe(256 * 1024);
+    let count;
+    while ((count = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) hash.update(buffer.subarray(0, count));
+    return hash.digest('hex');
+  } finally { fs.closeSync(fd); }
+}
+
+function migrationFiles(source) {
+  const files = [];
+  const visit = relative => {
+    const absolute = path.join(source, relative);
+    assertNoLinks(absolute);
+    const stat = fs.lstatSync(absolute);
+    if (stat.isDirectory()) {
+      for (const name of fs.readdirSync(absolute)) visit(`${relative}/${name}`);
+    } else if (managedFile(relative)) files.push({ path: relative, sha256: digestFile(absolute) });
+  };
+  for (const root of MANAGED_ROOTS) if (fs.existsSync(path.join(source, root))) visit(root);
+  return files;
+}
 
 function samePath(a, b) {
   if (!a || !b) return false;
@@ -47,6 +99,11 @@ function readConfig() {
     if (cfg.migration && (typeof cfg.migration.from !== 'string' || !path.isAbsolute(cfg.migration.from)
       || typeof cfg.migration.to !== 'string' || !path.isAbsolute(cfg.migration.to)
       || ![undefined, 'migrate', 'connect'].includes(cfg.migration.mode))) throw new Error('待处理的数据目录操作无效。');
+    if (cfg.backupRecovery && (typeof cfg.backupRecovery.from !== 'string' || !path.isAbsolute(cfg.backupRecovery.from)
+      || typeof cfg.backupRecovery.to !== 'string' || !path.isAbsolute(cfg.backupRecovery.to)
+      || typeof cfg.backupRecovery.pending !== 'boolean'
+      || samePath(cfg.backupRecovery.from, cfg.backupRecovery.to)
+      || (cfg.backupRecovery.pending && (cfg.migration || !samePath(cfg.dataDir, cfg.backupRecovery.to))))) throw new Error('备份恢复状态无效。');
     return cfg;
   } catch (err) {
     if (err.code === 'ENOENT') return {};
@@ -100,6 +157,9 @@ function validateMigration(src, dst) {
 // 复制目录内容：跳过缓存/指针；复制而非移动，从不删除源。
 function copyDir(src, dst) {
   validateMigration(src, dst);
+  assertNoLinks(src);
+  assertNoLinks(path.dirname(dst));
+  const files = migrationFiles(src);
   fs.mkdirSync(dst, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
     if (COPY_SKIP.has(entry.name)) continue;
@@ -111,21 +171,30 @@ function copyDir(src, dst) {
       fs.copyFileSync(from, to);
     }
   }
+  for (const file of files) {
+    if (digestFile(path.join(src, file.path)) !== file.sha256 || digestFile(path.join(dst, file.path)) !== file.sha256) throw new Error('迁移文件复制校验失败，保留原目录。');
+  }
+  return files;
 }
 
 // 删除一份备份。defaultRoot 备份保留指针文件；自定义备份整目录删除。
 // 安全护栏：绝不删除当前正在使用的 userData。
 function deleteBackupDir(backup) {
-  if (!backup || !backup.dir) return;
-  if (containsPath(backup.dir, app.getPath('userData'))) return;
+  if (!backup || typeof backup.dir !== 'string' || !path.isAbsolute(backup.dir)) throw new Error('旧副本路径无效。');
+  if (containsPath(backup.dir, app.getPath('userData'))) throw new Error('不能删除当前数据目录或其祖先目录。');
+  if (backup.isDefaultRoot && !samePath(backup.dir, defaultUserData)) throw new Error('旧默认副本路径不匹配。');
+  if (!backup.isDefaultRoot && ![DATA_SUBDIR, ...LEGACY_DATA_SUBDIRS].includes(path.basename(backup.dir))) throw new Error('不能删除非工具管理的旧副本目录。');
+  if (!fs.existsSync(backup.dir)) return;
+  if (fs.lstatSync(backup.dir).isSymbolicLink()) throw new Error('旧副本目录不能是符号链接或目录联接。');
+  const physicalBackup = fs.realpathSync(backup.dir);
+  const physicalCurrent = fs.realpathSync(app.getPath('userData'));
+  if (containsPath(physicalBackup, physicalCurrent)) throw new Error('不能删除当前数据目录或其物理祖先目录。');
   if (backup.isDefaultRoot) {
     for (const name of fs.readdirSync(backup.dir)) {
       if (name === CONFIG_FILE) continue;
       fs.rmSync(path.join(backup.dir, name), { recursive: true, force: true });
     }
   } else {
-    // 自定义备份必是本工具建的数据子目录，避免误删用户放同目录的其它文件。
-    if (![DATA_SUBDIR, ...LEGACY_DATA_SUBDIRS].includes(path.basename(backup.dir))) return;
     fs.rmSync(backup.dir, { recursive: true, force: true });
   }
 }
@@ -135,6 +204,8 @@ function init() {
   try {
     defaultUserData = app.getPath('userData');
     let cfg = readConfig();
+
+    if (cfg.backupRecovery?.pending) validateRecoveryTarget(cfg.backupRecovery.to, [cfg.backupRecovery.from, defaultUserData, cfg.backup?.dir]);
 
     // 1) 处理上一次运行遗留的迁移标记：此刻 store 尚未打开，复制安全。
     if (cfg.migration && cfg.migration.from && cfg.migration.to) {
@@ -146,8 +217,9 @@ function init() {
           // 重新连接不搬运任何数据库文件，也不自动清理历史备份。
           if (cfg.backup) next.backup = { ...cfg.backup, preserve: true };
         } else {
-          copyDir(from, to);
-          next.backup = { dir: from, createdAt: Date.now(), isDefaultRoot: samePath(from, defaultUserData) };
+          const files = copyDir(from, to);
+          next.backup = { dir: from, createdAt: Date.now(), isDefaultRoot: samePath(from, defaultUserData),
+            preserve: files.length === 0, cleanup: { version: 1, to, files } };
         }
         if (samePath(to, defaultUserData)) delete next.dataDir;
         else next.dataDir = to;
@@ -165,7 +237,7 @@ function init() {
 
     // 2) 应用指针
     if (cfg.dataDir !== undefined) {
-      if (typeof cfg.dataDir === 'string' && isDirWritable(cfg.dataDir) && isDataDirectory(cfg.dataDir)) {
+      if (typeof cfg.dataDir === 'string' && isDirWritable(cfg.dataDir) && (isDataDirectory(cfg.dataDir) || (cfg.backupRecovery?.pending && samePath(cfg.backupRecovery.to, cfg.dataDir)))) {
         setDataPath(cfg.dataDir);
       } else {
         recoveryRequired = true;
@@ -183,17 +255,24 @@ function needsLocationRecovery() {
 }
 
 // 必须在 app ready 后、创建任何工作台窗口前调用，避免 Chromium 先打开默认空库。
-async function recoverMissingLocation() {
+async function recoverMissingLocation(integrityError) {
+  if (integrityError) {
+    recoveryRequired = true;
+    startupWarning = `数据目录完整性检查未通过：${integrityError}`;
+  }
   if (!recoveryRequired) return true;
   const confirmation = await dialog.showMessageBox({
     type: 'warning',
-    title: '请重新定位原数据目录',
+    title: integrityError ? '已阻止打开异常数据库' : '请重新定位原数据目录',
     message: startupWarning,
-    detail: '请选择重命名或移动后的原数据目录本身（内含 IndexedDB）。取消将退出客户端，不会新建空数据库。',
-    buttons: ['选择原数据目录', '退出'],
+    detail: integrityError
+      ? '原数据库尚未打开，原文件保持不变。请退出并保留原目录，或选择另一份现存完好数据目录本身（内含 IndexedDB）；所选目录也将先接受检查，不会自动新建空库。'
+      : '请选择重命名或移动后的原数据目录本身（内含 IndexedDB）。取消将退出客户端，不会新建空数据库。',
+    buttons: [integrityError ? '选择完好数据目录' : '选择原数据目录', '退出', '从备份恢复到新目录'],
     defaultId: 0,
     cancelId: 1,
   });
+  if (confirmation.response === 2) return prepareBackupRecovery();
   if (confirmation.response !== 0) return false;
   const result = await dialog.showOpenDialog({
     title: '选择原数据目录（包含 IndexedDB）',
@@ -210,6 +289,7 @@ async function recoverMissingLocation() {
   cfg.dataDir = chosen;
   if (samePath(chosen, defaultUserData)) delete cfg.dataDir;
   delete cfg.migration;
+  if (cfg.backupRecovery) cfg.backupRecovery.pending = false;
   if (cfg.backup) cfg.backup.preserve = true;
   writeConfig(cfg);
   setDataPath(chosen);
@@ -218,11 +298,65 @@ async function recoverMissingLocation() {
   return true;
 }
 
+function physicalPath(dir) {
+  try { return fs.realpathSync(dir); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    const parent = path.dirname(dir);
+    if (parent === dir) throw error;
+    return path.join(physicalPath(parent), path.basename(dir));
+  }
+}
+function validateRecoveryTarget(target, protectedDirs) {
+  if (!isDirWritable(target)) throw new Error('恢复目标不存在或不可读写。');
+  let cursor = path.resolve(target);
+  while (true) {
+    if (fs.lstatSync(cursor).isSymbolicLink()) throw new Error('恢复目标及祖先不能是目录联接或符号链接。');
+    const parent = path.dirname(cursor); if (parent === cursor) break; cursor = parent;
+  }
+  const physicalTarget = fs.realpathSync(target);
+  for (const protectedDir of protectedDirs.filter(Boolean)) {
+    const physical = physicalPath(path.resolve(protectedDir));
+    if (containsPath(physical, physicalTarget) || containsPath(physicalTarget, physical)) throw new Error('恢复目录不能与现有数据、迁移目录或旧副本互相包含。');
+  }
+}
+async function prepareBackupRecovery() {
+  const result = await dialog.showOpenDialog({ title: '选择全新空目录接收备份（不会复制损坏数据库）', properties: ['openDirectory', 'createDirectory'] });
+  if (result.canceled || !result.filePaths?.[0]) return false;
+  const target = result.filePaths[0];
+  validateRecoveryTarget(target, getProtectedDirectories());
+  if (fs.readdirSync(target).length !== 0) throw new Error('恢复目标必须是可写的全新空目录，不能覆盖已有文件。');
+  const cfg = readConfig();
+  cfg.backupRecovery = { from: cfg.backupRecovery?.from || cfg.dataDir || app.getPath('userData'), to: target, pending: true };
+  cfg.dataDir = target;
+  delete cfg.migration;
+  if (cfg.backup) cfg.backup.preserve = true;
+  writeConfig(cfg);
+  setDataPath(target);
+  recoveryRequired = false;
+  return true;
+}
+function getBackupRecovery() {
+  const cfg = readConfig();
+  const recovery = cfg.backupRecovery;
+  if (!recovery?.pending) return null;
+  if (!samePath(recovery.to, app.getPath('userData'))) throw new Error('当前目录与待恢复目录不一致。');
+  validateRecoveryTarget(recovery.to, [recovery.from, defaultUserData, cfg.backup?.dir]);
+  return { from: recovery.from, to: recovery.to };
+}
+function completeBackupRecovery() {
+  const cfg = readConfig();
+  if (!cfg.backupRecovery?.pending || !samePath(cfg.backupRecovery.to, app.getPath('userData')) || !isDataDirectory(cfg.backupRecovery.to)) throw new Error('恢复目标尚无已提交数据库，不能进入工作台。');
+  getBackupRecovery();
+  cfg.backupRecovery.pending = false;
+  writeConfig(cfg);
+}
+
 function backupInfo(cfg) {
   if (!cfg.backup || !cfg.backup.dir) return undefined;
-  const age = Date.now() - (cfg.backup.createdAt || 0);
-  const remainingDays = Math.max(0, Math.ceil((BACKUP_RETENTION_MS - age) / DAY_MS));
-  return { dir: cfg.backup.dir, createdAt: cfg.backup.createdAt || 0, remainingDays, preserve: !!cfg.backup.preserve };
+  return { dir: cfg.backup.dir, createdAt: cfg.backup.createdAt || 0,
+    preserve: cfg.backup.preserve !== false || !cfg.backup.cleanup,
+    cleanupError: cfg.backup.cleanupError };
 }
 
 function getLocationInfo() {
@@ -235,6 +369,13 @@ function getLocationInfo() {
     startupWarning: startupWarning || undefined,
     backup: backupInfo(cfg),
   };
+}
+
+// 独立备份不能放进当前库、旧副本或尚未执行的迁移目录。
+function getProtectedDirectories() {
+  const cfg = readConfig();
+  return [app.getPath('userData'), defaultUserData, cfg.dataDir, cfg.backup?.dir, cfg.migration?.from, cfg.migration?.to, cfg.backupRecovery?.from, cfg.backupRecovery?.to]
+    .filter(dir => typeof dir === 'string' && dir.length > 0);
 }
 
 // 运行中：弹目录选择框，写迁移标记（复制留待重启后进行）。
@@ -290,30 +431,64 @@ function deleteBackup() {
   }
 }
 
-// app ready 之后后台调用：备份过期则清理。删除失败仅忽略，下次启动再试。
+// 每次启动均须等正式页面成功读取新库；历史副本没有文件清单，不能推测归属。
+function confirmMigrationRead() {
+  migrationReadConfirmed = true;
+  return cleanupExpiredBackup();
+}
+
 function cleanupExpiredBackup() {
+  const cfg = readConfig();
+  const backup = cfg.backup;
+  if (!migrationReadConfirmed || !backup || backup.preserve !== false || cfg.migration || cfg.backupRecovery?.pending
+    || !Number.isFinite(backup.createdAt) || Date.now() - backup.createdAt < CLEANUP_DELAY_MS) return { cleaned: false };
+  const cleanup = backup.cleanup;
+  if (!cleanup || cleanup.version !== 1 || !Array.isArray(cleanup.files) || cleanup.files.length === 0) return { cleaned: false };
   try {
-    const cfg = readConfig();
-    if (!cfg.backup || !cfg.backup.dir || cfg.backup.preserve) return;
-    const age = Date.now() - (cfg.backup.createdAt || 0);
-    if (age < BACKUP_RETENTION_MS) return;
-    deleteBackupDir(cfg.backup);
+    if (!samePath(cleanup.to, app.getPath('userData')) || !isDataDirectory(cleanup.to)) throw new Error('当前库不是此次迁移目标，已停止旧文件清理。');
+    if (typeof backup.dir !== 'string' || !path.isAbsolute(backup.dir) || containsPath(backup.dir, cleanup.to)) throw new Error('不能清理当前数据目录或其祖先。');
+    assertNoLinks(backup.dir);
+    assertNoLinks(cleanup.to);
+    if (containsPath(fs.realpathSync(backup.dir), fs.realpathSync(cleanup.to))) throw new Error('不能清理当前数据目录的物理祖先。');
+    const paths = new Set();
+    for (const file of cleanup.files) {
+      if (!file || !managedFile(file.path) || !/^[0-9a-f]{64}$/.test(file.sha256) || paths.has(file.path)) throw new Error('迁移清理清单无效。');
+      paths.add(file.path);
+      const absolute = path.join(backup.dir, file.path);
+      // 前次删除中断时允许文件已经不存在，但不能忽略失效的链接祖先。
+      assertNoLinks(path.dirname(absolute));
+      if (fs.existsSync(absolute) && digestFile(absolute) !== file.sha256) throw new Error(`旧文件已变化，未继续清理：${file.path}`);
+    }
+    for (const file of cleanup.files) {
+      const absolute = path.join(backup.dir, file.path);
+      assertNoLinks(path.dirname(absolute));
+      if (!fs.existsSync(absolute)) continue;
+      if (digestFile(absolute) !== file.sha256) throw new Error(`旧文件已变化，未继续清理：${file.path}`);
+      fs.unlinkSync(absolute);
+    }
     delete cfg.backup;
     writeConfig(cfg);
-  } catch {
-    // 忽略：不影响使用
+    return { cleaned: true };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    backup.cleanupError = message;
+    try { writeConfig(cfg); } catch { /* 删除失败时不抹掉原登记，后续启动可重试。 */ }
+    return { cleaned: false, error: message };
   }
 }
 
 module.exports = {
+  getBackupRecovery,
+  completeBackupRecovery,
   DATA_SUBDIR,
-  BACKUP_RETENTION_MS,
   init,
   needsLocationRecovery,
   recoverMissingLocation,
   getLocationInfo,
+  getProtectedDirectories,
   chooseLocation,
   resetLocation,
   deleteBackup,
   cleanupExpiredBackup,
+  confirmMigrationRead,
 };

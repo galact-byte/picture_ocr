@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import { StorageStartupGuard } from './components/StorageStartupGuard';
 import './index.css';
 import { initializePwa } from './utils/pwa';
 import { initializeWebUpdater } from './utils/webUpdater';
@@ -24,7 +25,7 @@ void requestPersistence();
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ToastProvider>
-      <App />
+      <StorageStartupGuard><App /></StorageStartupGuard>
     </ToastProvider>
   </React.StrictMode>
 );

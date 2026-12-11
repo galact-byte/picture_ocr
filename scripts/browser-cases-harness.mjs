@@ -3,13 +3,14 @@
 import { build } from 'esbuild';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
-export async function runBrowserCases(entry, { platforms = ['web', 'desktop'], timeoutMs = 120000 } = {}) {
+export async function runBrowserCases(entry, { platforms = ['web', 'desktop'], timeoutMs = 120000, profileRoot = tmpdir() } = {}) {
+  mkdirSync(profileRoot, { recursive: true });
   const only = process.argv.includes('--web-only') ? ['web'] : process.argv.includes('--desktop-only') ? ['desktop'] : platforms;
   const bundle = await build({ entryPoints: [entry], bundle: true, write: false, format: 'iife', globalName: 'cases', platform: 'browser' });
   let receive;
@@ -27,7 +28,7 @@ export async function runBrowserCases(entry, { platforms = ['web', 'desktop'], t
   let failed = false;
   try {
     for (const platform of only) {
-      const profile = mkdtempSync(path.join(tmpdir(), 'picture-ocr-cases-'));
+      const profile = mkdtempSync(path.resolve(profileRoot, 'picture-ocr-cases-'));
       const url = `http://127.0.0.1:${server.address().port}/${platform}`;
       let timer;
       const result = new Promise((resolve, reject) => {

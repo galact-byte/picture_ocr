@@ -1,4 +1,5 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { allowBackupExit, getBackupState, subscribeBackupState } from '../../utils/backupService';
 import { BUTTON_PRIMARY, BUTTON_SECONDARY, DIALOG_BODY, DIALOG_CLOSE, DIALOG_FOOTER, DIALOG_HEADER, DIALOG_OVERLAY, DIALOG_PANEL, DIALOG_TITLE } from '../dialogStyles';
 import { formatBytes } from '../../utils/storageEstimate';
 
@@ -12,6 +13,9 @@ interface DesktopUpdateDialogProps {
 }
 
 const DesktopUpdateDialog: React.FC<DesktopUpdateDialogProps> = ({ state, busy, error, lastResult, onClose, onAction }) => {
+  const backup = useSyncExternalStore(subscribeBackupState, getBackupState);
+  const [acceptUnbacked, setAcceptUnbacked] = useState(false);
+  const unbacked = backup.config?.mode === 'auto' && backup.dirty;
   const containerRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
   const installing = state?.status === 'installing';
@@ -67,6 +71,8 @@ const DesktopUpdateDialog: React.FC<DesktopUpdateDialogProps> = ({ state, busy, 
             {state?.status === 'available' && state.size !== undefined && <p>下载大小：{formatBytes(state.size)}</p>}
             {state?.status === 'ready' && <p>{state.host === 'hosted-web' ? '刷新已部署的新版本，不清除本站项目和图片。其他页面须先保存并返回首页。' : state.host === 'local-web' ? '重启本地服务并刷新原地址，只替换发行程序文件，不更改项目和图片。旧程序保留为备份。' : '重启安装只替换客户端程序，不更改数据目录。旧版程序将保留为备份。'}</p>}
             {state?.status === 'ready' && busy && <p role="status">请等待照片保存完成，并结束首页其他操作后重试安装。活动手机采集也须先结束。</p>}
+            {state?.status === 'ready' && backup.busy && <p role="status">正在提交独立副本，请等待读回校验完成后再安装。</p>}
+            {state?.status === 'ready' && unbacked && <label className="flex min-h-11 items-start gap-2"><input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-emerald-700" checked={acceptUnbacked} onChange={event => setAcceptUnbacked(event.target.checked)} /><span>存在未备份变更。本次不自动补备份，仍继续重启安装。</span></label>}
             {error && <p role="alert" className="text-[#c53030]">{error}</p>}
             {lastResult && <div><p>{lastResult.message}</p><p className="break-all">更新日志：{lastResult.logPath}</p></div>}
           </div>
@@ -75,7 +81,7 @@ const DesktopUpdateDialog: React.FC<DesktopUpdateDialogProps> = ({ state, busy, 
           <button type="button" onClick={onClose} disabled={installing} className={BUTTON_SECONDARY}>{state?.status === 'ready' ? '稍后安装' : '关闭'}</button>
           {state?.status === 'downloading' && <button type="button" className={BUTTON_SECONDARY} onClick={() => void onAction('cancel')}>取消下载</button>}
           {state?.status === 'available' && <button type="button" className={BUTTON_PRIMARY} onClick={() => void onAction('download')}>下载更新</button>}
-          {state?.status === 'ready' && <button type="button" className={BUTTON_PRIMARY} disabled={busy} onClick={() => void onAction('install')}>{state.host === 'hosted-web' ? '刷新并安装' : '重启并安装'}</button>}
+          {state?.status === 'ready' && <button type="button" className={BUTTON_PRIMARY} disabled={busy || backup.busy || (unbacked && !acceptUnbacked)} onClick={() => { allowBackupExit(); void onAction('install'); }}>{state.host === 'hosted-web' ? '刷新并安装' : '重启并安装'}</button>}
           {!active && state?.status !== 'available' && state?.status !== 'ready' && state?.status !== 'unsupported' && <button type="button" className={BUTTON_PRIMARY} onClick={() => void onAction('check')}>重新检查</button>}
         </div>
       </div>
