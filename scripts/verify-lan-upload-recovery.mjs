@@ -32,17 +32,29 @@ try {
       return { status: response.status, data: await response.json() };
     };
     assert.equal((await api('session')).data.uploadRecovery, 1, `${kind} advertises recovery capability`);
+    const otherGroup = { ...snapshot, groupId: 'other-group' };
+    if (kind === 'web') assert.equal((await web.control('update', { snapshot: otherGroup })).status, 409);
+    else assert.throws(() => desktop.updateSnapshot(otherGroup), /重新扫码/);
+    assert.equal((await api('session')).data.groupId, snapshot.groupId, '原会话保持原项目');
     const id = 'fixed-request-1234567890';
     const upload = (bytes = image, retry = false) => api(`upload?projectId=test-project&assetId=asset&itemId=item&requestId=${id}${retry ? '&retry=1' : ''}`, { method: 'POST', headers: { 'content-type': 'image/png' }, body: bytes });
     assert.equal((await api(`upload-status?requestId=${id}`)).data.state, 'not_received');
+    const notification = kind === 'web' && fetch(`http://127.0.0.1:${web.port}/api/control/pending?wait=1`, {
+      headers: { 'x-evidence-control': '1' }, signal: AbortSignal.timeout(3000),
+    }).then(response => response.json());
+    if (notification) await delay(150);
     assert.equal((await upload()).status, 202);
+    if (notification) assert.equal((await notification).upload?.requestId, id, '等待中的工作台应直接收到新照片');
     assert.equal((await upload()).status, 202, 'lost acceptance response retry returns same request');
     assert.equal((await upload(Buffer.concat([image, Buffer.from('different')]))).status, 409);
     await confirm(false);
     assert.equal((await api(`upload-status?requestId=${id}`)).data.state, 'failed');
     assert.equal((await upload()).data.state, 'failed', 'failure is not automatically replayed');
     assert.equal((await upload(image, true)).status, 202);
+    const receipt = kind === 'web' && api(`upload-status?requestId=${id}&wait=1`);
+    if (receipt) await delay(150);
     await confirm(true);
+    if (receipt) assert.equal((await receipt).status, 201, '保存后立即返回回执');
     assert.equal((await api(`upload-status?requestId=${id}`)).status, 201);
     assert.equal((await upload()).status, 201, 'lost saved response never causes another save');
     if (kind === 'desktop') assert.equal(saves, 2, 'one attempt and one explicit retry only');

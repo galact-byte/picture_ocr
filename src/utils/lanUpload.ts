@@ -2,7 +2,7 @@ import { compressImageBlob, DEFAULT_COMPRESS_OPTIONS } from './imageCompression'
 import { abortable, isRecord, requestJson, withDeadline } from './asyncDeadline';
 import type { LanCollectorSnapshot } from './lanBridge';
 
-async function prepareLanPhoto(file: File, signal: AbortSignal) {
+export async function prepareLanPhoto(file: File, signal: AbortSignal) {
   const { maxEdge, quality, skipBelowBytes, minSaveBytes } = DEFAULT_COMPRESS_OPTIONS;
   if (file.type === 'image/jpeg' && file.size >= skipBelowBytes && typeof Worker !== 'undefined') {
     let worker: Worker | undefined;
@@ -37,6 +37,7 @@ export interface PendingUpload {
   itemId: string;
   targetLabel: string;
   original: File;
+  prepared?: Promise<Awaited<ReturnType<typeof prepareLanPhoto>> | undefined>;
   blob?: Blob;
   fileName?: string;
   recovery: boolean;
@@ -76,20 +77,21 @@ function readState(response: Response, data: Record<string, unknown>): 'saved' |
   if (data.state === 'failed') return 'failed';
   throw new UploadError(message(data), [400, 403, 409, 413, 415, 429].includes(response.status) ? 'failed' : 'unconfirmed');
 }
-function pause(signal: AbortSignal): Promise<void> {
+function pause(signal: AbortSignal, delay: number): Promise<void> {
   return new Promise((resolve, reject) => {
     const cancel = () => { clearTimeout(timer); reject(signal.reason); };
-    const timer = setTimeout(() => { signal.removeEventListener('abort', cancel); resolve(); }, 400);
+    const timer = setTimeout(() => { signal.removeEventListener('abort', cancel); resolve(); }, delay);
     signal.addEventListener('abort', cancel, { once: true });
     if (signal.aborted) cancel();
   });
 }
 
 /** 单次只读核对；后台恢复不能隐式重传，旧服务也不能猜测上传编号。 */
-export async function queryUploadStatus(job: PendingUpload, signal: AbortSignal): Promise<'saved' | 'pending' | 'not_received' | 'failed'> {
+export async function queryUploadStatus(job: PendingUpload, signal: AbortSignal, wait = false): Promise<'saved' | 'pending' | 'not_received' | 'failed'> {
   if (!job.sent) return 'not_received';
   if (!job.recovery && !job.serverRequestId) throw new UploadError('当前电脑服务不支持安全重试。请先在电脑核对图片并保存原图，再重启同版本应用。', 'unconfirmed');
   const query = new URLSearchParams({ token: job.token, requestId: job.serverRequestId ?? job.requestId });
+  if (wait) query.set('wait', '1');
   const { response, data } = await requestJson(`/api/upload-status?${query}`, { cache: 'no-store' }, 8000, signal);
   return readState(response, data);
 }
@@ -114,7 +116,9 @@ export async function synchronizeUpload(job: PendingUpload, phase: (value: Uploa
     if (!job.original.type.startsWith('image/') || job.original.size > 10 * 1024 * 1024) throw new UploadError('请选择不超过 10MB 的图片。当前原文件仍可保存。', 'failed');
     if (!job.blob) {
       phase('processing');
-      const compressed = await prepareLanPhoto(job.original, signal);
+      const prepared = job.prepared;
+      job.prepared = undefined;
+      const compressed = (prepared && await abortable(prepared, signal)) ?? await prepareLanPhoto(job.original, signal);
       if (signal.aborted) throw signal.reason;
       job.blob = compressed.blob;
       job.fileName = compressed.changed ? `${job.original.name.replace(/\.[^.]+$/, '')}.jpg` : job.original.name;
@@ -137,9 +141,10 @@ export async function synchronizeUpload(job: PendingUpload, phase: (value: Uploa
   }
   phase('waiting');
   await withDeadline(async waitingSignal => {
-    while (true) {
-      await pause(waitingSignal);
-      const next = await status(waitingSignal);
+    // 快速确认已落库照片；电脑繁忙时退回常规间隔。
+    for (let attempt = 0; ; attempt++) {
+      if (attempt) await pause(waitingSignal, attempt < 4 ? 150 : 400);
+      const next = await queryUploadStatus(job, waitingSignal, true);
       if (next === 'saved') return;
       if (next === 'failed') throw new UploadError('电脑端未能保存图片，请检查电脑提示后重试。', 'failed');
       if (next === 'not_received') throw new UploadError('电脑端尚未接收此图片，可重新核对后重试。', 'unconfirmed');

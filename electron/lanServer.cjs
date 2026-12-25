@@ -232,6 +232,10 @@ async function createLanCollectorServer({ staticDir, snapshot, onImage, port = 0
     token,
     port: address.port,
     updateSnapshot: (nextSnapshot) => {
+      if (nextSnapshot.groupId !== snapshot.groupId || (!snapshot.groupId &&
+          nextSnapshot.systems.some(system => !snapshot.systems.some(original => original.projectId === system.projectId)))) {
+        throw new Error('切换项目需要重新扫码。');
+      }
       const nextAllowedItems = createAllowedItems(nextSnapshot);
       currentSnapshot = nextSnapshot;
       currentAllowedItems = nextAllowedItems;

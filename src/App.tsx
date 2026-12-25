@@ -11,6 +11,7 @@ import MobileProjectList from './components/MobileProjectList';
 import MobileCollector from './components/MobileCollector';
 import LanMobileCollector from './components/LanMobileCollector';
 import LanCollectorDialog from './components/LanCollectorDialog';
+import { useConfirmDialog } from './components/ConfirmDialog';
 import { exportWordReport, validateRequired } from './utils/wordExport';
 import type { CheckItemTemplate } from './types';
 import type { ValidationMissing } from './utils/wordExport';
@@ -272,10 +273,55 @@ function useLanGroupSession(bridge: LanBridge | null) {
     });
   }, [bridge, scheduleRebuild]);
 
-  const prepareForGroup = useCallback((group: { groupId: string | null; groupTitle: string; systemIds?: string[] | null }) => {
-    activeGroupRef.current = group;
-    void rebuildNow();
-  }, [rebuildNow]);
+  const { confirm, dialog } = useConfirmDialog();
+  const opening = useRef(false);
+  const prepareForGroup = useCallback(async (requested?: NonNullable<typeof activeGroupRef.current>) => {
+    const binding = bindingRef.current;
+    const group = requested ?? (binding && {
+      groupId: binding.groupId, groupTitle: binding.liveSystem.title,
+      systemIds: binding.groupId ? null : [binding.projectId],
+    });
+    if (!bridge || !group || opening.current) return false;
+    opening.current = true;
+    try {
+      const status = await bridge.getStatus();
+      const current = activeGroupRef.current;
+      const ids = group.systemIds;
+      const sameScope = current?.groupId === group.groupId && (ids
+        ? current.systemIds?.length === ids.length && ids.every(id => current.systemIds?.includes(id))
+        : !current.systemIds);
+      if (status.running && runningRef.current && sameScope) return true;
+      if (status.running && !await confirm({
+        title: '切换手机采集范围？',
+        message: `切换到“${group.groupTitle || '当前项目'}”后，原二维码将失效，手机需要重新扫码。请先确认正在上传的照片已保存。`,
+        confirmText: '切换采集',
+      })) return false;
+      const next = await buildGroupSnapshot({ ...group,
+        openSystemOverride: binding?.groupId === group.groupId && (!ids || ids.includes(binding.projectId)) ? binding.liveSystem : null });
+      if (!next.systems.length) throw new Error('当前范围没有可采集的系统。');
+      if (status.running) {
+        const latest = await bridge.getStatus();
+        if (!status.url || latest.url !== status.url) throw new Error('采集会话已变化，请重新打开。');
+        // 两端的 startSession 都会替换旧会话并生成新码，不能用 updateSession 切换范围。
+        runningRef.current = false;
+        rebuildVersionRef.current++;
+        setRunning(false);
+        const started = await bridge.startSession(next, new URL(status.url).hostname);
+        runningRef.current = started.running;
+        setRunning(started.running);
+      } else {
+        runningRef.current = false;
+        setRunning(false);
+      }
+      rebuildVersionRef.current++;
+      activeGroupRef.current = group;
+      setSnapshot(next);
+      setNotice('');
+      return true;
+    } finally {
+      opening.current = false;
+    }
+  }, [bridge, confirm]);
 
   const handleStatusChange = useCallback((isRunning: boolean) => {
     if (runningRef.current !== isRunning) rebuildVersionRef.current++;
@@ -290,7 +336,7 @@ function useLanGroupSession(bridge: LanBridge | null) {
     void bridge?.stopSession();
   }, [bridge]);
 
-  return { running, snapshot, notice, registerBinding, prepareForGroup, handleStatusChange, scheduleRebuild };
+  return { running, snapshot, notice, registerBinding, prepareForGroup, handleStatusChange, scheduleRebuild, dialog };
 }
 
 const App: React.FC = () => {
@@ -360,15 +406,15 @@ const App: React.FC = () => {
     window.location.hash = '';
   };
 
-  const openLanFromWorkbench = useCallback(() => {
-    setLanDialogOpen(true);
-  }, []);
-
   const { prepareForGroup } = lan;
+  const openLan = useCallback((group?: Parameters<typeof prepareForGroup>[0]) => {
+    void prepareForGroup(group).then(open => { if (open) setLanDialogOpen(true); })
+      .catch((error: unknown) => showToast(error instanceof Error ? error.message : '无法打开手机采集。', 'error'));
+  }, [prepareForGroup, showToast]);
+  const openLanFromWorkbench = useCallback(() => openLan(), [openLan]);
   const startLanForGroup = useCallback((groupId: string | null, groupTitle: string, systemIds: string[]) => {
-    prepareForGroup({ groupId, groupTitle, systemIds });
-    setLanDialogOpen(true);
-  }, [prepareForGroup]);
+    openLan({ groupId, groupTitle, systemIds });
+  }, [openLan]);
 
   const mobileProjectId = getMobileProjectId();
   const lanToken = getLanToken();
@@ -383,7 +429,7 @@ const App: React.FC = () => {
   const desktopProjectId = getDesktopProjectId();
   const activeProjectId = desktopProjectId ?? openProjectId;
 
-  const lanDialog = lanBridge ? (
+  const lanDialog = !lanDialogOpen ? lan.dialog : lanBridge ? (
     <LanCollectorDialog
       open={lanDialogOpen}
       snapshot={lan.snapshot}

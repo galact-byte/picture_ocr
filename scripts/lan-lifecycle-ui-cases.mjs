@@ -215,7 +215,9 @@ export async function runLifecycleCases({ computer, phone, until, click, pass, u
       const input = document.querySelector('input[type=file]');
       input.files = transfer.files; input.dispatchEvent(new Event('change', { bubbles:true }));
     })()`);
+    await until(phone, 'document.querySelector("[aria-label=上传进度]")?.innerText.includes("1/1")', '单张上传进度');
     await until(computer, 'qa.images().then(v => v.count === 5)', '大照片入库');
+    await until(phone, 'document.querySelector("[data-saved]")?.textContent.includes("电脑已保存 1 张")', '单张保存确认');
     assert.ok(await phone.evaluate(`performance.getEntriesByName('photo-worker').length > 0`));
     assert.deepEqual(await phone.evaluate(`createImageBitmap(window.lastUploadBlob).then(image => {
       const size = [image.width, image.height]; image.close(); return size;
@@ -242,11 +244,59 @@ export async function runLifecycleCases({ computer, phone, until, click, pass, u
     await phone.evaluate('window.statusOffline = true; window.lanFault = "lost"');
     await click(phone, '上传 3 张');
     await until(phone, 'qa.button("重新核对并重试") && !qa.button("重新核对并重试").disabled', '暂停');
+    assert.ok(await phone.evaluate('!document.querySelector("[aria-label=上传进度], [data-saved]")'));
     await until(computer, 'qa.images().then(v => v.count === 6)', '只收到首张');
-    await phone.evaluate('window.statusOffline = false; window.lanFault = ""');
+    await phone.evaluate(`(() => {
+      window.statusOffline = false; window.lanFault = '';
+      // 回执可能快于测试端轮询，直接记录页面实际渲染的进度。
+      window.savedSteps = [];
+      const observer = new MutationObserver(() => {
+        const progress = document.querySelector('progress');
+        if (progress) window.savedSteps.push(progress.value);
+        if (document.querySelector('[data-saved]')) observer.disconnect();
+      });
+      observer.observe(document.body, {subtree:true, childList:true, attributes:true, attributeFilter:['value']});
+    })()`);
     await click(phone, '重新核对并重试');
+    await until(phone, 'window.savedSteps.includes(1)', '首张确认后更新批量进度');
     await until(computer, 'qa.images().then(v => v.count === 8)', '其余两张入库');
+    await until(phone, 'document.querySelector("[data-saved]")?.textContent.includes("电脑已保存 3 张")', '批量保存确认');
     assert.equal(await phone.evaluate('window.uploadIds.length'), 8);
+  });
+  await check('切换采集需确认，取消保留原项目，确认后旧码失效', async () => {
+    const session = link => fetch(new URL('/api/session' + new URL(link).hash.replace('#/lan/', '?token='), link), { signal: AbortSignal.timeout(3000) });
+    await computer.evaluate(`(async () => {
+      const input = document.querySelector('input[type=search]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    const selectOther = async () => {
+      await until(computer, 'document.querySelector("[data-group-id=single]")', '另一项目');
+      await computer.evaluate(`qa.button('手机采集', document.querySelector('[data-group-id=single]')).click()`);
+      await until(computer, '!!qa.button("切换采集")', '切换确认');
+    };
+    await selectOther();
+    await click(computer, '取消');
+    assert.equal((await (await session(url)).json()).groupId, 'multi');
+    await selectOther();
+    await click(computer, '切换采集');
+    await until(computer, '!!qa.button("停止会话")', '新项目采集');
+    const next = await computer.evaluate(`document.querySelector('[aria-labelledby="lan-collector-title"]').textContent.match(/https?:\\/\\/[^\\s]+\\/#\\/lan\\/[A-Za-z0-9_-]+/)[0]`);
+    assert.notEqual(new URL(next).hash, new URL(url).hash);
+    assert.equal((await (await session(next)).json()).groupId, 'single');
+    const old = new URL(url);
+    const target = new URL(next);
+    target.hash = old.hash;
+    assert.equal((await session(target)).status, 401, '新会话拒绝原配对码');
+    if (old.origin !== target.origin) {
+      // 桌面端换码会关闭原端口；重新绑定验证确已释放，不把请求超时当作成功。
+      const { createServer } = await import('node:net');
+      const probe = createServer();
+      await new Promise((resolve, reject) => {
+        probe.once('error', reject);
+        probe.listen(Number(old.port), old.hostname, () => probe.close(resolve));
+      });
+    }
   });
   if (failures.length) throw new Error(failures.join('\n'));
 }

@@ -25,7 +25,7 @@ const server = createServer(async (req, res) => {
   if (req.url?.startsWith('/api/control/') && webLanEnabled) {
     let body = ''; for await (const chunk of req) body += chunk;
     const payload = body ? JSON.parse(body) : {};
-    const operation = req.url.slice('/api/control/'.length);
+    const operation = req.url.split('?')[0].slice('/api/control/'.length);
     if (operation === 'start') { webLanSnapshot = payload.snapshot; webLanRunning = true; }
     if (operation === 'update') webLanSnapshot = payload.snapshot;
     if (operation === 'stop') webLanRunning = false;
@@ -42,7 +42,7 @@ const server = createServer(async (req, res) => {
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 
-async function connect(port) {
+async function connect(port, platform) {
   for (let n = 0; n < 150; n++) {
     try {
       const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json());
@@ -62,13 +62,22 @@ async function connect(port) {
           });
           socket.send(JSON.stringify({ id: requestId, method, params }));
         });
+        // 仅在隔离测试库主动刷新页面时确认离开，不影响其他对话框或产品的保存保护。
+        const confirmReload = event => {
+          const message = JSON.parse(event.data);
+          if (message.method === 'Page.javascriptDialogOpening' && message.params.type === 'beforeunload') {
+            void send('Page.handleJavaScriptDialog', { accept: true });
+          }
+        };
         return { send, close: () => socket.close(), reload: async () => {
           const loaded = new Promise((resolve, reject) => {
             const onMessage = event => { if (JSON.parse(event.data).method === 'Page.loadEventFired') { clearTimeout(timeout); socket.removeEventListener('message', onMessage); resolve(); } };
             const timeout = setTimeout(() => { socket.removeEventListener('message', onMessage); reject(new Error('重载页面超时')); }, 15000);
             socket.addEventListener('message', onMessage);
           });
-          await Promise.all([loaded, send('Page.reload', { ignoreCache: true })]);
+          if (platform === 'web') socket.addEventListener('message', confirmReload);
+          try { await Promise.all([loaded, send('Page.reload', { ignoreCache: true })]); }
+          finally { socket.removeEventListener('message', confirmReload); }
         }, evaluate: async expression => {
           const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
           if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
@@ -87,6 +96,7 @@ try {
     // 仅测试进程使用随机调试端口，正式 Web 服务固定端口不变。
     const reservation = createServer(); await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve)); const port = reservation.address().port; await new Promise(resolve => reservation.close(resolve));
     const env = { ...process.env, PROJECT_LIST_TEST_PROFILE: profile }; delete env.ELECTRON_RUN_AS_NODE;
+    if (!workspaceMode && !groupMode && !imageMode && !presetMode) env.PROJECT_LIST_FIXTURE_RELOAD = '1';
     const child = platform === 'web'
       ? spawn(process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe', ['--headless=new', '--no-first-run', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, `http://127.0.0.1:${server.address().port}/`], { stdio: 'ignore' })
       : spawn(require('electron'), ['scripts/project-list-electron.cjs', `--remote-debugging-port=${port}`], { env, stdio: 'ignore' });
@@ -95,7 +105,7 @@ try {
     const timeout = setTimeout(() => child.kill(), 120000);
     const pass = name => { console.log(`${platform} PASS ${name}`); report.push({ platform, name, ok: true }); };
     try {
-      client = await connect(port);
+      client = await connect(port, platform);
       await client.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
       await client.send('Page.enable');
       // 本套件验证前台交互；窗口被遮挡时仅关闭计时节流仍不能保证 requestAnimationFrame 执行。
@@ -530,7 +540,7 @@ try {
       pass('项目 Enter/Space 原地展开收起，隐藏组内焦点返回项目按钮');
       if (platform === 'web') {
         webLanEnabled = true;
-        await client.send('Page.reload', { ignoreCache: true }); await delay(400);
+        await client.reload();
       }
       for (const scope of ['group', 'system']) {
         const url = await client.evaluate(`window.cases.startLan('${scope}')`);
@@ -559,7 +569,7 @@ try {
       }
       for (const kind of ['independent', 'groups']) {
         await client.evaluate(`window.cases.prepareDefault('${kind}')`);
-        await client.send('Page.reload', { ignoreCache: true }); await delay(400);
+        await client.reload();
         await client.evaluate('window.cases.until(() => document.querySelector("[aria-busy=\\"false\\"]"), "默认页签加载")');
         assert.equal(await client.evaluate('document.querySelector("#project-list-title").textContent'), kind === 'independent' ? '独立系统' : '多系统项目');
         pass(kind === 'independent' ? '仅有独立系统时默认独立页签' : '空库默认项目页签及空态');

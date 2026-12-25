@@ -18,6 +18,8 @@ const result = await build({
 const { buildGroupSnapshot } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`);
 const doc = (id, groupId) => ({ id, groupId, meta: { projectName: '旧文档项目名', systemName: `系统 ${id}` }, categories: [], assets: [] });
 fixture.docs = [doc('s1', 'g'), doc('s2', 'g'), doc('solo', null)];
+const mixed = await buildGroupSnapshot({ groupId: 'g', systemIds: ['s1', 'solo'], openSystemOverride: { projectId: 'solo' } });
+assert.deepEqual(mixed.systems.map(system => system.projectId), ['s1'], '已移出项目的系统不能通过缓存 ID 或工作台覆盖重新加入');
 fixture.group = { id: 'g', projectName: '已保存组名', unitName: '测试单位' };
 let snapshot = await buildGroupSnapshot({ groupId: 'g', groupTitle: '' });
 assert.equal(snapshot.groupTitle, '已保存组名');

@@ -2,7 +2,7 @@ import { LanPhotoBatch } from './LanPhotoBatch';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_COMPRESS_OPTIONS } from '../utils/imageCompression';
 import { requestJson, withDeadline } from '../utils/asyncDeadline';
-import { createUploadId, decodeLanSnapshot, queryUploadStatus, synchronizeUpload, UploadError, type PendingUpload, type UploadPhase } from '../utils/lanUpload';
+import { createUploadId, decodeLanSnapshot, prepareLanPhoto, queryUploadStatus, synchronizeUpload, UploadError, type PendingUpload, type UploadPhase } from '../utils/lanUpload';
 import { useConfirmDialog } from './ConfirmDialog';
 
 interface LanMobileCollectorProps {
@@ -50,11 +50,18 @@ const LanMobileCollector: React.FC<LanMobileCollectorProps> = ({ token }) => {
   const [activeAssetId, setActiveAssetId] = useState<string | null>(null);
   const [message, setMessage] = useState('正在验证采集会话...');
   const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
+  const [savedCount, setSavedCount] = useState(0);
+  useEffect(() => {
+    if (!savedCount) return;
+    const timer = window.setTimeout(() => setSavedCount(0), 3000);
+    return () => window.clearTimeout(timer);
+  }, [savedCount]);
   const [pending, setPending] = useState<PendingUpload | null>(null);
   const [phase, setPhase] = useState<UploadPhase>('processing');
   const [originalUrl, setOriginalUrl] = useState('');
   const [preview, setPreview] = useState<{ files: File[]; target: CaptureTarget } | null>(null);
-  const batch = useRef<{ remaining: File[]; total: number } | null>(null);
+  const batch = useRef<{ remaining: File[]; total: number; prepared?: PendingUpload['prepared'] } | null>(null);
+  const preparation = useRef<AbortController | null>(null);
   const pendingRef = useRef<PendingUpload | null>(null);
   const operationRef = useRef<AbortController | null>(null);
   const resumeRequestedRef = useRef(false);
@@ -141,7 +148,7 @@ const LanMobileCollector: React.FC<LanMobileCollectorProps> = ({ token }) => {
     setCaptureTarget(null);
     setPreview(null);
     if (pendingRef.current && pendingRef.current.token !== token) setPhase('expired');
-    return () => { operationRef.current?.abort(); cameraEncodingRef.current?.abort(); };
+    return () => { operationRef.current?.abort(); cameraEncodingRef.current?.abort(); preparation.current?.abort(); };
   }, [token]);
 
   useEffect(() => {
@@ -156,6 +163,7 @@ const LanMobileCollector: React.FC<LanMobileCollectorProps> = ({ token }) => {
     refreshInFlightRef.current = null;
     applySelection({ systemId: null, categoryId: null, assetId: null });
     setSnapshot(null);
+    setSavedCount(0);
     setMessage('正在验证采集会话...');
     const controller = new AbortController();
     void refreshSnapshot(true, controller.signal);
@@ -226,7 +234,9 @@ const LanMobileCollector: React.FC<LanMobileCollectorProps> = ({ token }) => {
     const original = batch.current?.remaining.shift();
     if (original) {
       const next: PendingUpload = { token: job.token, projectId: job.projectId, assetId: job.assetId, itemId: job.itemId,
-        recovery: job.recovery, targetLabel: job.targetLabel, original, requestId: createUploadId(), sent: false };
+        recovery: job.recovery, targetLabel: job.targetLabel, original, requestId: createUploadId(), sent: false,
+        prepared: batch.current?.prepared };
+      if (batch.current) batch.current.prepared = undefined;
       pendingRef.current = next;
       setPhase('processing');
       setPending(next);
@@ -234,7 +244,8 @@ const LanMobileCollector: React.FC<LanMobileCollectorProps> = ({ token }) => {
     }
     pendingRef.current = null;
     setPending(null);
-    setMessage(batch.current ? `${batch.current.total} 张图片已同步到电脑。` : '图片已同步到电脑。');
+    setSavedCount(batch.current?.total ?? 1);
+    setMessage('');
     batch.current = null;
     void refreshSnapshot(false);
   }, [refreshSnapshot]);
@@ -250,7 +261,17 @@ const LanMobileCollector: React.FC<LanMobileCollectorProps> = ({ token }) => {
     setUploadingItemId(job.itemId);
     setMessage('');
     try {
-      await synchronizeUpload(job, next => { if (!controller.signal.aborted) setPhase(next); }, controller.signal, mode);
+      await synchronizeUpload(job, next => {
+        if (controller.signal.aborted) return;
+        setPhase(next);
+        // 只预处理队首一张；当前照片确认入库前不出队、不发第二个请求。
+        const queue = batch.current;
+        const file = queue?.remaining[0];
+        if (next === 'uploading' && queue && !queue.prepared && file?.type.startsWith('image/') && file.size <= 10 * 1024 * 1024) {
+          preparation.current = new AbortController();
+          queue.prepared = prepareLanPhoto(file, preparation.current.signal).catch(() => undefined);
+        }
+      }, controller.signal, mode);
       if (controller.signal.aborted || job !== pendingRef.current) return;
       completeUpload(job);
     } catch (error) {
@@ -342,6 +363,7 @@ const LanMobileCollector: React.FC<LanMobileCollectorProps> = ({ token }) => {
       targetLabel: `${system?.title ?? '原系统'} / ${asset?.name ?? '原资产'} / ${item?.label ?? '原检查项'}`,
     };
     pendingRef.current = job;
+    setSavedCount(0);
     setPending(job);
     if (!file.type.startsWith('image/') || file.size > 10 * 1024 * 1024) {
       setPhase('failed');
@@ -446,7 +468,26 @@ const LanMobileCollector: React.FC<LanMobileCollectorProps> = ({ token }) => {
   const phaseLabel: Record<UploadPhase, string> = { processing: '正在处理图片…', uploading: '正在上传图片…', waiting: '正在等待电脑保存…', unconfirmed: '尚未确认保存结果', failed: '本次同步未完成', expired: '原采集会话已结束' };
   const primaryBtn = 'inline-flex min-h-11 items-center justify-center gap-1.5 rounded-[10px] border border-[#96dcd4] bg-[#e2f5f2] px-4 text-sm font-semibold text-[#0b665f] shadow-[inset_0_1px_0_rgba(255,255,255,0.85),0_1px_2px_rgba(13,148,136,0.10)] transition-all hover:border-[#78cfc5] hover:bg-[#d1efe9] active:translate-y-px focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0d9488] disabled:cursor-not-allowed disabled:opacity-45 disabled:active:translate-y-0';
   const secondaryBtn = 'inline-flex min-h-11 items-center justify-center gap-1.5 rounded-[10px] border border-[#d8dee8] bg-white px-4 text-sm font-medium text-[#3b4454] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_1px_2px_rgba(15,23,42,0.05)] transition-all hover:bg-[#f6f8fb] active:translate-y-px focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0d9488] disabled:cursor-not-allowed disabled:opacity-45 disabled:active:translate-y-0';
-  const recoveryPanel = pending && <section aria-labelledby="upload-recovery-title" className="rounded-[16px] border border-[#e3e7ef] bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_6px_18px_rgba(15,23,42,0.035)]">
+  const total = batch.current?.total ?? 1;
+  const current = total - (batch.current?.remaining.length ?? 0);
+  const busy = phase === 'processing' || phase === 'uploading' || phase === 'waiting';
+  const recoveryPanel = pending && <>
+    {busy && (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/20 p-5">
+      <section role="status" aria-label="上传进度" aria-atomic="true" className="w-full max-w-[288px] rounded-xl bg-white p-5 shadow-sm">
+        <div className="flex items-center gap-3 text-sm font-semibold">
+          <span aria-hidden="true" className="size-5 shrink-0 rounded-full border-2 border-[#bde6e0] border-t-[#0d7c73] motion-safe:animate-spin" />
+          {phaseLabel[phase]}
+          <span className="ml-auto tabular-nums text-[#0b665f]">{current}/{total}</span>
+        </div>
+        {total > 1 && <>
+          <progress aria-label="电脑已保存张数" className="mt-3 block h-1.5 w-full accent-[#0d7c73]" value={current - 1} max={total} />
+          <p className="mt-2 text-xs text-[#475266]">电脑已保存 {current - 1} 张</p>
+        </>}
+      </section>
+    </div>
+    )}
+    <section hidden={busy} aria-labelledby="upload-recovery-title" className="rounded-[16px] border border-[#e3e7ef] bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_6px_18px_rgba(15,23,42,0.035)]">
     <h2 id="upload-recovery-title" role="status" className="text-base font-semibold text-[#1c2230]">{batch.current && `第 ${batch.current.total - batch.current.remaining.length}/${batch.current.total} 张 · `}{phaseLabel[phase]}</h2>
     <p className="mt-2 break-words text-sm text-[#475266]">原目标：{pending.targetLabel}</p>
     <p className="mt-2 text-sm leading-6 text-[#647084]">照片仅保留在当前页面，刷新、关闭或浏览器回收后无法恢复。离开前请保存原图。尚未确认不代表电脑没有保存。</p>
@@ -456,11 +497,12 @@ const LanMobileCollector: React.FC<LanMobileCollectorProps> = ({ token }) => {
       <button type="button" disabled={uploadingItemId !== null} className={secondaryBtn} onClick={() => {
         const job = pending;
         void confirm({ title: batch.current ? `放弃当前及后续共 ${batch.current.remaining.length + 1} 张照片？` : '放弃当前待处理照片？', message: '这不会取消电脑端可能已开始的保存。请先保存原图；放弃后本页无法再核对此照片。', confirmText: '放弃当前照片' }).then(ok => {
-          if (ok && pendingRef.current === job) { batch.current = null; pendingRef.current = null; setPending(null); setMessage('已放弃本页待处理照片，电脑端可能仍在保存。'); }
+          if (ok && pendingRef.current === job) { preparation.current?.abort(); batch.current = null; pendingRef.current = null; setPending(null); setMessage('已放弃本页待处理照片，电脑端可能仍在保存。'); }
         });
       }}>放弃当前照片</button>
     </div>
-  </section>;
+    </section>
+  </>;
 
   if (!snapshot) return <main className="craft-canvas min-h-dvh p-5 text-base text-[#556072]"><div className="mx-auto max-w-xl space-y-4"><div className="rounded-[16px] border border-[#e3e7ef] bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]" role="status">{message}</div>{recoveryPanel}</div>{dialog}</main>;
 
@@ -486,6 +528,7 @@ const LanMobileCollector: React.FC<LanMobileCollectorProps> = ({ token }) => {
             <a className="shrink-0 py-3 text-sm font-medium text-blue-700" href={`intent://${location.host}/lan/${token}#Intent;scheme=pictureocr;package=com.galact.pictureocr.mobile;end`}>用 APP 采集</a>}
         </div>
       </header>
+      {savedCount > 0 && !pending && !preview && <p role="status" data-saved className="pointer-events-none fixed inset-x-4 bottom-8 z-40 mx-auto w-fit rounded-[10px] bg-[#0b665f] px-4 py-3 text-sm font-medium text-white">电脑已保存 {savedCount} 张照片</p>}
       <div className="mx-auto max-w-3xl space-y-3.5 px-4 pt-4">
         {message && <p role="status" className="rounded-[12px] border border-[#bde6e0] bg-[#eef9f7] px-3.5 py-2.5 text-sm text-[#0b665f]">{message}</p>}
         {preview && preview.target.token === token && <LanPhotoBatch files={preview.files} cancel={() => setPreview(null)} send={() => {

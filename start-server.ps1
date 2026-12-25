@@ -78,6 +78,9 @@ public sealed class LanConnection : IDisposable {
     public readonly Task<LanRequest> ReadTask;
     public Task WriteTask;
     public bool Dispatched;
+    public string WaitingSession, WaitingId;
+    public int WaitingAttempt;
+    public DateTime WaitUntil;
     public string Phase = "header";
     public string Path = "unknown";
     public bool Expired;
@@ -229,6 +232,9 @@ function Handle-Control { param($Request,$Path)
             try {
                 if (-not $script:Session -or $script:Session.token -ne $session.token) {
                     $outcome = @{ status = 409; message = '采集会话已结束。' }
+                } elseif ($session.snapshot.groupId -cne $normalized.snapshot.groupId -or
+                    (-not $session.snapshot.groupId -and @($normalized.allowed.Keys | Where-Object { -not $session.allowed.ContainsKey($_) }).Count -gt 0)) {
+                    $outcome = @{ status = 409; message = '切换项目需要重新扫码。' }
                 } else {
                     $script:Session.snapshot = $normalized.snapshot
                     $script:Session.allowed = $normalized.allowed
@@ -241,7 +247,17 @@ function Handle-Control { param($Request,$Path)
         } catch { Send-Error $Request 400 $_.Exception.Message; return }
     }
     if ($Path -eq '/api/control/stop' -and $Request.method -eq 'POST') { Stop-LanSession;Send-Json $Request 200 @{running=$false;url=$null;addresses=@(Get-PrivateLanAddresses)};return }
-    if ($Path -eq '/api/control/pending' -and $Request.method -eq 'GET') { $session=Get-ActiveSession;if(-not $session){Send-Json $Request 200 @{upload=$null};return};[Threading.Monitor]::Enter($script:SessionLock);try{$upload=@($session.pending.Values|Select-Object -First 1)[0];Send-Json $Request 200 @{upload=$upload}}finally{[Threading.Monitor]::Exit($script:SessionLock)};return }
+    if ($Path -eq '/api/control/pending' -and $Request.method -eq 'GET') {
+        $session = Get-ActiveSession
+        if (-not $session) { Send-Json $Request 200 @{upload=$null}; return }
+        if ($session.pending.Count -eq 0 -and $Request.rawTarget -eq '/api/control/pending?wait=1') {
+            $Request.connection.WaitingSession = $session.sessionId
+            $Request.connection.WaitUntil = [DateTime]::UtcNow.AddSeconds(2)
+            return
+        }
+        Send-Json $Request 200 @{upload=@($session.pending.Values | Select-Object -First 1)[0]}
+        return
+    }
     if ($Path -eq '/api/control/confirm' -and $Request.method -eq 'POST') {
         try {
             $payload = [Text.Encoding]::UTF8.GetString($Request.body) | ConvertFrom-Json
@@ -302,10 +318,38 @@ function Handle-TokenApi { param($Request,$Uri,$Path)
     if ($Path -eq '/api/upload-status' -and $Request.method -eq 'GET') {
         $id=[string]$Uri.Query -replace '^.*(?:\?|&)requestId=([^&]*).*$','$1'
         $record=$session.requests[$id]
+        if ($record -and $record.state -eq 'pending' -and $Uri.Query -match '[?&]wait=1(?:&|$)' -and @($connections | Where-Object WaitingId).Count -lt 8) {
+            $Request.connection.WaitingSession = $session.sessionId
+            $Request.connection.WaitingId = $id
+            $Request.connection.WaitingAttempt = $record.attempt
+            $Request.connection.WaitUntil = [DateTime]::UtcNow.AddSeconds(1)
+            return
+        }
         if ($record) { Send-UploadState $Request $id $record } else { Send-Json $Request 404 @{state='not_received';message='当前会话尚未接收此图片。'} }
         return
     }
     Send-Error $Request 405 '不支持的采集接口或请求方法。'
+}
+# 仅挂起已校验的读取请求；主循环仍可接收上传和处理电脑确认。
+function Resume-LanRead { param($Connection)
+    $session = $script:Session
+    $now = [DateTime]::UtcNow
+    $request = $Connection.ReadTask.Result
+    if (-not $session -or $session.sessionId -ne $Connection.WaitingSession -or $now -ge $session.expiresAt) {
+        Send-Error $request 401 '采集会话已结束。'
+    } elseif ($Connection.WaitingId) {
+        $record = $session.requests[$Connection.WaitingId]
+        if (-not $record -or $record.attempt -ne $Connection.WaitingAttempt) {
+            Send-Error $request 409 '上传状态已变化，请重新核对。'
+        } else {
+            if ($record.state -eq 'pending' -and $now -lt $Connection.WaitUntil) { return }
+            Send-UploadState $request $Connection.WaitingId $record
+        }
+    } else {
+        if ($session.pending.Count -eq 0 -and $now -lt $Connection.WaitUntil) { return }
+        Send-Json $request 200 @{upload=@($session.pending.Values | Select-Object -First 1)[0];waited=$true}
+    }
+    $Connection.WaitingSession = $null
 }
 function Serve-Static { param($Request,$Path)
     if($Request.method -notin @('GET','HEAD')){Send-Error $Request 405 '仅支持读取静态资源。';return};try{$decoded=[Uri]::UnescapeDataString($Path)}catch{Send-Error $Request 400 '无效路径。';return};if($decoded -eq '/'){$file=$indexFile}else{$relative=$decoded.TrimStart('/').Replace('/','\');if($relative.Contains('..')){Send-Error $Request 403 '禁止访问该路径。';return};$file=[IO.Path]::GetFullPath((Join-Path $root $relative));if(-not $file.StartsWith("$root$([IO.Path]::DirectorySeparatorChar)",[StringComparison]::OrdinalIgnoreCase)-or -not(Test-Path -LiteralPath $file -PathType Leaf)){Send-Error $Request 404 '资源不存在。';return}};$headers=@{'Cache-Control'=$(if($file -eq $indexFile){'no-store'}else{'public, max-age=3600'});'Cross-Origin-Resource-Policy'='same-origin';'Content-Security-Policy'=$script:StaticCsp};Send-Response $Request 200 (Get-ContentType $file) ([IO.File]::ReadAllBytes($file)) $headers
@@ -342,6 +386,7 @@ try {
                     elseif ($path.StartsWith('/api/')) { Handle-TokenApi $request $uri $path }
                     else { Serve-Static $request $path }
                 }
+                if ($connection.WaitingSession) { Resume-LanRead $connection }
                 if ($connection.WriteTask -and $connection.WriteTask.IsCompleted) {
                     [void]$connection.WriteTask.GetAwaiter().GetResult()
                     $connection.Dispose(); [void]$connections.Remove($connection)

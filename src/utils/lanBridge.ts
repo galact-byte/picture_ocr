@@ -73,6 +73,7 @@ export interface LanBridge {
 }
 
 interface ControlPendingResponse {
+  waited?: boolean;
   upload: LanImageUpload | null;
 }
 
@@ -138,6 +139,8 @@ function confirmWebImage(requestId: string, outcome: LanSaveOutcome, epoch = gen
     if (epoch !== generation) return;
     clearConfirmation(key);
     receivedGenerations.delete(key);
+    if (pollingTimer !== null) window.clearTimeout(pollingTimer);
+    pollingTimer = null;
     schedulePoll();
   }).catch((error: unknown) => {
     if (epoch !== generation || !confirmationTimers.has(key)) return;
@@ -160,8 +163,10 @@ async function pollPendingImage(): Promise<void> {
   pollInFlight = true;
   const epoch = generation;
   try {
-    const pending = await requestControl<ControlPendingResponse>('/pending');
+    const pending = await requestControl<ControlPendingResponse>('/pending?wait=1');
     if (epoch !== generation) return;
+    // 只有实际等待过的空响应才能立即续订；旧宿主仍按原间隔轮询。
+    if (pending.waited && !pending.upload) schedulePoll();
     const upload = pending.upload;
     if (upload && typeof upload.requestId === 'string' && typeof upload.projectId === 'string'
       && typeof upload.assetId === 'string' && typeof upload.itemId === 'string' && typeof upload.image?.data === 'string') {

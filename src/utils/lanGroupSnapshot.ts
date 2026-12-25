@@ -58,7 +58,7 @@ export async function buildGroupSnapshot(options: BuildGroupSnapshotOptions): Pr
   // groupId 为空（独立系统）时，至少纳入覆盖系统自身。
   const idsToLoad = memberIds.length > 0
     ? memberIds
-    : openSystemOverride
+    : !groupId && openSystemOverride
       ? [openSystemOverride.projectId]
       : [];
 
@@ -66,7 +66,7 @@ export async function buildGroupSnapshot(options: BuildGroupSnapshotOptions): Pr
   const systems: LanCollectorSystem[] = docs
     .filter((doc): doc is ProjectDocument => Boolean(doc))
     // 已归档系统本地无图片且整体只读，不出现在手机采集的系统列表里。
-    .filter((doc) => !doc.archive)
+    .filter((doc) => !doc.archive && (doc.groupId ?? null) === groupId)
     .map((doc) =>
       openSystemOverride && openSystemOverride.projectId === doc.id
         ? openSystemOverride
@@ -74,7 +74,8 @@ export async function buildGroupSnapshot(options: BuildGroupSnapshotOptions): Pr
     );
 
   // 覆盖系统尚未落库（新建未保存）时，保证它出现在快照中。
-  if (openSystemOverride && !systems.some((system) => system.projectId === openSystemOverride.projectId)) {
+  if (openSystemOverride && !docs.some(doc => doc?.id === openSystemOverride.projectId)
+      && (!systemIds?.length || systemIds.includes(openSystemOverride.projectId))) {
     systems.unshift(openSystemOverride);
   }
 
