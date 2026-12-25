@@ -49,7 +49,7 @@ APK_PATH="$(pwd)/picture-ocr-mobile.apk"
 echo "APK 已生成：$APK_PATH"
 
 # 发布到 picture_ocr Web 静态目录，并生成自动更新版本清单
-PUBLIC_DIR="${PICTURE_OCR_PUBLIC_DIR:-$(cd "$(dirname "$0")/.." && pwd)/public}"
+PUBLIC_DIR="${PICTURE_OCR_PUBLIC_DIR:-$(cd .. && pwd)/public}"
 if [ -d "$PUBLIC_DIR" ]; then
   cp -f "$APK_PATH" "$PUBLIC_DIR/picture-ocr-mobile.apk"
   chmod 644 "$PUBLIC_DIR/picture-ocr-mobile.apk"
