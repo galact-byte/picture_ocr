@@ -1,13 +1,21 @@
 name: Android signing verification
 on:
-  push:
-    branches: [ci/android-signing-check]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_assets:
+        type: boolean
+        default: false
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: true
+      ANDROID_KEYSTORE_PASSWORD:
+        required: true
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.repository == 'galact-byte/picture_ocr' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/android-signing-check')
+    if: github.repository == 'galact-byte/picture_ocr' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -54,3 +62,13 @@ jobs:
           assert meta['sha256'] == hashlib.sha256(apk.read_bytes()).hexdigest()
           print(package, meta['sha256'])
           PY
+      - name: 将已校验的 APK 和清单交给发布任务
+        if: inputs.release_assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            public/picture-ocr-mobile.apk
+            public/picture-ocr-mobile-version.json

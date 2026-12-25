@@ -23,7 +23,18 @@ env:
   NODE_VERSION: '22'
 
 jobs:
+  android:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/android-signing.yml
+    with:
+      release_assets: true
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+
   build-and-release:
+    needs: android
     name: Build and publish release asset
     runs-on: windows-latest
 
@@ -160,6 +171,12 @@ jobs:
             ${{ env.APP_DIR }}/desktop-dist/picture-ocr-update.json
           if-no-files-found: error
 
+      - name: Download verified Android assets
+        uses: actions/download-artifact@v4
+        with:
+          name: android-release
+          path: android-release
+
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -192,6 +209,10 @@ jobs:
             echo "未找到桌面版 exe：$DESKTOP_DIST" >&2
             exit 1
           fi
+
+          test -s android-release/picture-ocr-mobile.apk
+          test -s android-release/picture-ocr-mobile-version.json
+          release_files+=(android-release/picture-ocr-mobile.apk android-release/picture-ocr-mobile-version.json)
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release edit "$RELEASE_TAG" --title "$RELEASE_TITLE" --notes-file "$NOTES_FILE"
