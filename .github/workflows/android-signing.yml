@@ -1,0 +1,56 @@
+name: Android signing verification
+on:
+  push:
+    branches: [ci/android-signing-check]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'galact-byte/picture_ocr' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/android-signing-check')
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: 准备 Android SDK
+        run: |
+          set -eu
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
+      - name: 签名并核对正式证书及更新清单
+        env:
+          KEY_DATA: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SIGN_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir=$(mktemp -d)
+          trap 'rm -rf -- "$dir"' EXIT
+          test -n "$KEY_DATA" && test -n "$SIGN_PASSWORD" || exit 1
+          printf '%s' "$KEY_DATA" | base64 --decode > "$dir/mobile.keystore"
+          export PICTURE_OCR_SIGNING_FILE="$dir/signing.properties"
+          printf 'KEYSTORE=%s\nALIAS=pictureocr\nSTOREPASS=%s\n' "$dir/mobile.keystore" "$SIGN_PASSWORD" > "$PICTURE_OCR_SIGNING_FILE"
+          unset KEY_DATA SIGN_PASSWORD
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          bash mobile/build.sh
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          apk=public/picture-ocr-mobile.apk
+          "$tools/zipalign" -c 4 "$apk"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > "$dir/cert"
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 4da1fb4364289e9ddb23645722dfd794911e36c30f6a7baded7834250a2342b3' "$dir/cert"
+          "$tools/aapt2" dump badging "$apk" > "$dir/badging"
+          python3 - "$dir/badging" <<'PY'
+          import hashlib, json, pathlib, sys
+          apk = pathlib.Path('public/picture-ocr-mobile.apk')
+          meta = json.loads(apk.with_name('picture-ocr-mobile-version.json').read_text())
+          package = pathlib.Path(sys.argv[1]).read_text().splitlines()[0]
+          assert package.startswith(f"package: name='com.galact.pictureocr.mobile' versionCode='{meta['versionCode']}' versionName='{meta['versionName']}'")
+          assert meta['apkUrl'] == apk.name and meta['size'] == apk.stat().st_size
+          assert meta['sha256'] == hashlib.sha256(apk.read_bytes()).hexdigest()
+          print(package, meta['sha256'])
+          PY
