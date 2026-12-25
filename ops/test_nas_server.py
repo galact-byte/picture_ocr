@@ -75,6 +75,38 @@ class NasTest(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_mobile_capture_and_conditional_sync(self):
+        login = '/api/nas/auth/login'
+        self.assertEqual(self.request(login, 'POST', {}, None)[0], 403)
+        self.enterContext(patch.dict(os.environ, NAS_MOBILE='1'))
+        code = nas.current_login_code()[0]
+        status, _, headers = self.request(login, 'POST', {'code': code}, None)
+        self.assertEqual(status, 200)
+        cookie = headers['Set-Cookie'].split(';')[0]
+        self.assertEqual(self.request(PROJECT, 'PUT', {}, None, Cookie=cookie)[0], 401)
+        original = project('同步')
+        rev = self.request(PROJECT, 'PUT', original, **CREATE)[1]['revision']
+        route = '/api/nas/mobile/projects/p/images?assetId=a&itemId=t&imageId=mob-1'
+        def upload(data=PNG, path=route):
+            return self.request(path, 'POST', data, None, Cookie=cookie,
+                                **{'X-Evidence-Mobile': '1', 'Content-Type': 'image/png'})[0]
+        self.assertEqual(upload(b'bad'), 400)
+        self.assertEqual(upload(path=route.replace('itemId=t', 'itemId=x')), 400)
+        self.assertEqual(upload(), 200)
+        self.assertEqual(upload(), 200)
+        self.assertEqual(upload(PNG + b'x'), 409)
+        self.assertEqual(self.request(PROJECT, 'PUT', original, **{'If-Match': f'"{rev}"'})[0], 412)
+        listing = self.request(PROJECT + '/images')[1]
+        self.assertEqual(listing['mobile']['base'], rev)
+        self.assertEqual(len(listing['images']), 1)
+        self.assertEqual(self.request('/api/nas/mobile/projects/p/images/mob-1', role=None, Cookie=cookie)[1], PNG)
+        saved = self.request('/api/nas/library')[1]['projects'][0]
+        condition = {'If-Match': '"' + saved['revision'] + '"'}
+        self.assertEqual(self.request(PROJECT, 'PUT', original, **condition)[0], 412)
+        merged = {k: saved[k] for k in ('document', 'images')}
+        self.assertEqual(self.request(PROJECT, 'PUT', merged, **condition)[0], 200)
+        self.assertNotIn('mobile', self.request(PROJECT + '/images')[1])
+
     def test_permissions(self):
         for path in ['/', '/admin/', '/admin', '/api/nas/health', '/api/nas/library', '/api/nas/projects/p']:
             status, _, headers = self.request(path, role=None)

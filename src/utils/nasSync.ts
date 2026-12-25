@@ -1,5 +1,5 @@
-import type { ProjectDocument, ProjectGroup } from '../types';
-import { listBackupProjectIds, mirrorRevision, readLibraryBackupSnapshot, readProjectBackupSnapshot, restoreMirrorSnapshot } from './db';
+import type { ImageData, ProjectDocument, ProjectGroup } from '../types';
+import { addImageToProject, listBackupProjectIds, mirrorRevision, readLibraryBackupSnapshot, readProjectBackupSnapshot, restoreMirrorSnapshot } from './db';
 import { validateBackupDocument, validateBackupGroup } from './backupValidation';
 import { buildStoredImage, stripInlineImageData, type StoredImage } from './imageStore';
 import { blobToDataUrl, dataUrlToBlob } from './imageCompression';
@@ -85,8 +85,8 @@ export async function enableNas(password: string) {
 }
 
 // 只有本机成功发布或实际恢复的版本可作下一次条件写的基线，不能直接采用刚查询的远端版本。
-async function publish(s: Session, path: string, payload: unknown) {
-  const previous = await mirrorRevision(path);
+async function publish(s: Session, path: string, payload: unknown, mergedRevision?: string) {
+  const previous = mergedRevision ?? await mirrorRevision(path);
   const response = await request(s, path, {
     method: 'PUT', body: JSON.stringify(payload),
     headers: { 'Content-Type': 'application/json', ...(previous ? { 'If-Match': `"${digest(previous)}"` } : { 'If-None-Match': '*' }) },
@@ -97,16 +97,57 @@ async function publish(s: Session, path: string, payload: unknown) {
 function imagePath(path: string, image: RemoteImage) {
   return `${path}/images/${id(image.imageId)}?sha256=${digest(image.sha256)}`;
 }
-async function syncProject(s: Session, projectId: string) {
-  const result = await readProjectBackupSnapshot(projectId);
+interface ImageListing {
+  images: RemoteImage[];
+  revision: string;
+  mobile?: { base: string; uploads: { previous: string; assetId: string; itemId: string; ref: ImageData }[] };
+}
+
+async function mergeMobile(s: Session, path: string, baseline: string, list: ImageListing, doc: ProjectDocument) {
+  const pending = list.mobile;
+  if (!pending || !Array.isArray(pending.uploads) || !pending.uploads.length ||
+      (baseline !== list.revision && baseline !== pending.base && !pending.uploads.some(row => row.previous === baseline))) {
+    throw new Error('手机采集版本与本机不一致，未覆盖远端数据。');
+  }
+  const revision = digest(list.revision);
+  const manifest = new Map(list.images.map(meta => [meta.imageId, meta]));
+  for (const { assetId, itemId, ref } of pending.uploads) {
+    const meta = manifest.get(ref.id);
+    const target = doc.assets.find(a => a.id === assetId)?.items.find(i => i.id === itemId);
+    if (!meta || !target || typeof ref.id !== 'string' || !ref.id || ref.data !== undefined ||
+        ![ref.fileName, ref.caption, ref.uploadedAt].every(v => typeof v === 'string')) {
+      throw new Error('手机照片或目标检查项无效，未确认同步。');
+    }
+    if (target.images.some(image => image.id === ref.id)) continue;
+    const blob = await (await request(s, imagePath(path, meta))).blob();
+    if (blob.size !== meta.size || blob.type !== meta.mimeType || await sha256Hex(await blob.arrayBuffer()) !== meta.sha256) {
+      throw new Error('手机照片校验失败');
+    }
+    const data = await blobToDataUrl(blob);
+    s.controller.signal.throwIfAborted();
+    await addImageToProject(doc.id, assetId, itemId, { ...ref, data }, 'mirror');
+  }
+  return revision;
+}
+
+async function syncProject(s: Session, projectId: string, manual = false) {
+  let result = await readProjectBackupSnapshot(projectId);
   if (result.status === 'archived') return false;
-  const { document, group, images } = result.snapshot;
   const path = `projects/${id(projectId)}`;
   const known = new Set<string>();
-  if (await mirrorRevision(path)) {
-    const list = await (await request(s, `${path}/images`)).json();
+  const baseline = await mirrorRevision(path);
+  let mergedRevision: string | undefined;
+  if (baseline) {
+    const list: ImageListing = await (await request(s, `${path}/images`)).json();
     for (const meta of list.images) known.add(imagePath(path, meta));
+    if (list.mobile) {
+      if (!manual) throw new Error('有手机照片待接收，请返回首页执行全量同步。');
+      mergedRevision = await mergeMobile(s, path, baseline, list, result.snapshot.document);
+      result = await readProjectBackupSnapshot(projectId);
+      if (result.status === 'archived') return false;
+    }
   }
+  const { document, group, images } = result.snapshot;
   const manifest: RemoteImage[] = [];
   for (const record of images) {
     const blob = dataUrlToBlob(record.data);
@@ -117,7 +158,7 @@ async function syncProject(s: Session, projectId: string) {
   }
   if (group) await publish(s, `groups/${id(group.id)}`, group);
   const stripped = stripInlineImageData(document, new Set(images.map(image => image.imageId)));
-  await publish(s, path, { document: stripped, images: manifest });
+  await publish(s, path, { document: stripped, images: manifest }, mergedRevision);
   return true;
 }
 function message(error: unknown) {
@@ -169,7 +210,7 @@ export async function syncAllToNas() {
     };
     if (defaultPreset) await attempt(() => publish(s, 'presets/default', defaultPreset.preset));
     for (const group of groups) await attempt(() => publish(s, `groups/${id(group.id)}`, group));
-    for (const key of await listBackupProjectIds()) await attempt(async () => { if (await syncProject(s, key)) projects++; });
+    for (const key of await listBackupProjectIds()) await attempt(async () => { if (await syncProject(s, key, true)) projects++; });
     if (s === session) update(failures.length ? { lastError: failures[0] } : { lastSyncAt: Date.now(), lastError: '' });
     return { projects, failed: failures.length };
   });

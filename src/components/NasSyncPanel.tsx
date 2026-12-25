@@ -63,7 +63,9 @@ export const NasSyncPanel: React.FC<NasSyncPanelProps> = ({ disabled, onBusyChan
 
   const handleSync = async () => {
     if (disabled || !enabled || busy || syncing) return;
+    if (hasPendingWrites()) return showToast('请等待本机保存完成后再同步。', 'info');
     setBusy('sync');
+    onBusyChange(true);
     try {
       const report = await syncAllToNas();
       if (!getNasSyncState().enabled) return;
@@ -76,6 +78,7 @@ export const NasSyncPanel: React.FC<NasSyncPanelProps> = ({ disabled, onBusyChan
       if (getNasSyncState().enabled) showToast('同步失败，请检查服务连接后重试。', 'error');
     } finally {
       setBusy(null);
+      onBusyChange(false);
     }
   };
 
@@ -108,7 +111,7 @@ export const NasSyncPanel: React.FC<NasSyncPanelProps> = ({ disabled, onBusyChan
     <section aria-label="自托管镜像" className="mt-5 border-t border-[#ece8e0] pt-5" data-nas-sync-section>
       <h3 className="text-sm font-medium text-[#3d3a34]">自托管镜像 · {enabled ? '已启用' : '未启用'}</h3>
       <p className="mt-1 text-xs leading-5 text-[#6e6a61]">
-        适用于已部署镜像服务的服务器或 NAS。启用后，本页会把后续变更和截图原件单向上传到本站。已有数据需手动全量同步。
+        启用后，本页会自动上传后续变更和截图原件。全量同步会接收已有系统的手机照片，并上传本机数据。
       </p>
       <p className="mt-1 text-xs leading-5 text-[#6e6a61]">
         删除本机系统不会删除远端副本。远端保留旧图片，可能含敏感信息。关闭镜像或刷新页面后授权失效。
@@ -144,7 +147,7 @@ export const NasSyncPanel: React.FC<NasSyncPanelProps> = ({ disabled, onBusyChan
               {busy === 'restore' ? '恢复中…' : '恢复缺失系统'}
             </button>
             <button type="button" onClick={handleSync} disabled={blocked} className={`${BUTTON_PRIMARY} !min-h-11`}>
-              {busy === 'sync' ? '同步中…' : '全量同步到远端'}
+              {busy === 'sync' ? '同步中…' : '全量同步'}
             </button>
           </div>
         </>

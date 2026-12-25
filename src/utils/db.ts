@@ -1274,7 +1274,8 @@ export async function addImageToProject(
   projectId: string,
   assetId: string,
   itemId: string,
-  image: ImageData
+  image: ImageData,
+  source: 'local' | 'mirror' = 'local'
 ): Promise<void> {
   const record = buildStoredImage(projectId, image);
   if (!record) throw new Error('图片没有内容，未写入');
@@ -1311,11 +1312,16 @@ export async function addImageToProject(
       }
       const { data: _inline, ...reference } = image;
       const ref = reference as ImageData;
+      if (source === 'mirror' && doc.assets.some(asset => asset.items.some(entry => entry.images.some(ref => ref.id === image.id)))) {
+        throw new Error('手机照片标识与本机记录冲突');
+      }
       const existingIndex = item.images.findIndex((entry) => entry.id === image.id);
       if (existingIndex >= 0) item.images[existingIndex] = ref;
       else item.images.push(ref);
       doc.updatedAt = Date.now();
-      tx.objectStore(IMAGES_STORE_NAME).put(record);
+      const images = tx.objectStore(IMAGES_STORE_NAME);
+      if (source === 'mirror') images.add(record);
+      else images.put(record);
       projectsStore.put(doc);
       tx.objectStore(PROJECT_SUMMARIES_STORE_NAME).put(toProjectSummary(doc));
       } catch (error) {
@@ -1324,7 +1330,12 @@ export async function addImageToProject(
       }
     };
     docRequest.onerror = () => { failure = docRequest.error ?? new Error('读取项目失败'); };
-    tx.oncomplete = () => { clearTimeout(timer); db.close(); notifyNas('project', projectId); resolve(); };
+    tx.oncomplete = () => {
+      clearTimeout(timer);
+      db.close();
+      if (source === 'local') notifyNas('project', projectId);
+      resolve();
+    };
     tx.onabort = () => {
       clearTimeout(timer); db.close();
       const error = failure ?? tx.error ?? new Error('图片保存事务已中止');

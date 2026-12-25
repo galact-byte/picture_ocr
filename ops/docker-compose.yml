@@ -31,6 +31,7 @@ services:
       NAS_DATA_DIR: /data
       NAS_HOST: 0.0.0.0
       NAS_PORT: "8787"
+      NAS_MOBILE: "${NAS_MOBILE:-0}"
       NAS_WRITE_PASSWORD: "${NAS_WRITE_PASSWORD:?请设置 NAS_WRITE_PASSWORD}"
       NAS_READ_PASSWORD: "${NAS_READ_PASSWORD:?请设置 NAS_READ_PASSWORD}"
       TZ: Asia/Shanghai
