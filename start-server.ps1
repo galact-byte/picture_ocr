@@ -201,6 +201,16 @@ function ConvertTo-NormalizedSnapshot {
 function Handle-Control { param($Request,$Path)
     if (-not (Test-LoopbackRequest $Request)) { Send-Error $Request 403 '控制接口仅允许本机浏览器访问。'; return }
     if ([string]$Request.headers['x-evidence-control'] -ne '1') { Send-Error $Request 403 '控制接口缺少本机应用标识。'; return }
+    if ($Path -eq '/api/control/asset-ocr') {
+        $hostName = $Request.headers['host']
+        if ($Request.method -ne 'POST' -or $Request.local.Address.ToString() -ne '127.0.0.1' -or $hostName -notin @("localhost:$script:ListenPort", "127.0.0.1:$script:ListenPort") -or $Request.headers['origin'] -ne "http://$hostName") { Send-Error $Request 403 '仅允许本机同源识别。'; return }
+        if ($Request.body.Length -gt 10MB -or !(Test-ImageSignature 'image/png' $Request.body) -and !(Test-ImageSignature 'image/jpeg' $Request.body)) { Send-Error $Request 400 '图片无效。'; return }
+        try {
+            $words = & (Join-Path $PSScriptRoot 'dist/asset-ocr.ps1') -Bytes $Request.body
+            Send-Json $Request 200 @{words=$words}
+        } catch { Send-Error $Request 422 '本机图片识别失败。' }
+        return
+    }
     if ($Path.StartsWith('/api/control/updates/')) {
         $hostName = $Request.headers['host']; $origin = $Request.headers['origin']
         if ($Request.local.Address.ToString() -ne '127.0.0.1' -or $hostName -notin @("localhost:$script:ListenPort", "127.0.0.1:$script:ListenPort") -or ($origin -and $origin -ne "http://$hostName")) { Send-Error $Request 403 '仅允许本机同源更新操作。'; return }

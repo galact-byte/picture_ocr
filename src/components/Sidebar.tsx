@@ -3,6 +3,8 @@ import { useAppState, useDispatch } from '../context/AppContext';
 import { getAssetsForCategory } from '../context/appReducer';
 import { useConfirmDialog } from './ConfirmDialog';
 import AppLogo from './AppLogo';
+import { AssetImportDialog } from './AssetImportDialog';
+import { exportSheet } from '../utils/assetSheet';
 import { isAssessmentCategories } from '../utils/preset';
 
 const ASSESSMENT_ASSET_EXAMPLES: Record<string, string> = {
@@ -23,7 +25,7 @@ function clampSidebarWidth(value: number): number {
 
 function readStoredSidebarWidth(): number {
   try {
-    const parsed = Number(window.localStorage.getItem(SIDEBAR_WIDTH_KEY));
+    const parsed = Number(window.localStorage.getItem(SIDEBAR_WIDTH_KEY) ?? SIDEBAR_DEFAULT_WIDTH);
     if (!Number.isFinite(parsed)) return SIDEBAR_DEFAULT_WIDTH;
     return clampSidebarWidth(parsed);
   } catch {
@@ -117,6 +119,7 @@ const Sidebar: React.FC<SidebarProps> = ({ compact = false, onClose, onSelectAss
   const { categories, assets, activeCategoryId, activeAssetId } = useAppState();
   const assessmentCategories = isAssessmentCategories(categories);
   const dispatch = useDispatch();
+  const [importId, setImportId] = useState<string | null>(null);
   const [renamingAssetId, setRenamingAssetId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [addingCategory, setAddingCategory] = useState(false);
@@ -482,14 +485,14 @@ const Sidebar: React.FC<SidebarProps> = ({ compact = false, onClose, onSelectAss
           <div key={cat.id} className="border-b border-[#f0f3f8] last:border-b-0">
             {/* Category header */}
             <div
-              className={`mx-2 my-1 flex items-center justify-between rounded-[10px] px-2.5 py-2 cursor-pointer transition-colors select-none
+              className={`mx-2 my-1 flex flex-wrap items-center justify-between rounded-[10px] px-2.5 py-2 cursor-pointer transition-colors select-none
                 ${isActive
                   ? 'bg-[#f1f5f9] text-[#1c2230] font-semibold'
                   : 'text-[#475266] hover:bg-[#f6f8fb] hover:text-[#1c2230]'
                 }`}
               onClick={() => toggleCategory(cat.id)}
             >
-              <div className="flex items-center gap-2 min-w-0">
+              <div className="flex max-w-full items-center gap-1.5 min-w-0">
                 <svg
                   className={`h-4 w-4 flex-shrink-0 transition-colors ${isActive || isExpanded ? 'text-[#0d7c73]' : 'text-[#8a94a6]'}`}
                   fill="none"
@@ -506,7 +509,18 @@ const Sidebar: React.FC<SidebarProps> = ({ compact = false, onClose, onSelectAss
                 )}
               </div>
 
-              <div className="flex items-center gap-0.5">
+              <div className="ml-auto flex shrink-0 items-center gap-0.5 [&>button]:min-h-9 [&>button]:min-w-7 [&>button]:justify-center lg:[&>button]:min-w-6">
+                {['导入资产','导出清单'].map((label, i) => <button key={label} type="button" title={label} aria-label={`${label} ${cat.name}`}
+                  className="flex items-center rounded-md text-[#8a94a6] transition-colors hover:text-[#0d7c73]"
+                  onClick={e => {
+                    e.stopPropagation();
+                    if (!i) setImportId(cat.id);
+                    else void exportSheet(cat.name, catAssets.map(a => a.name)).catch(() => window.alert('资产清单导出失败，请重试。'));
+                  }}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M4 15v5h16v-5"/><path d={i ? 'M12 16V3m-5 5 5-5 5 5' : 'M12 3v13m-5-5 5 5 5-5'}/>
+                  </svg>
+                </button>)}
                 <button type="button" aria-label={`重命名分类 ${cat.name}`} onClick={(e) => { e.stopPropagation(); setAddingCategory(false); setRenamingCategoryId(cat.id); setCategoryName(cat.name); }} className="flex min-h-11 min-w-11 items-center justify-center rounded-md text-[#8a94a6] transition-colors hover:text-[#1c2230]" title="重命名分类"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z M14 5l5 5" /></svg></button>
                 {/* Add asset button */}
               <button
@@ -702,6 +716,11 @@ const Sidebar: React.FC<SidebarProps> = ({ compact = false, onClose, onSelectAss
           aria-hidden="true"
         />
       </button>
+      {importId && <AssetImportDialog categoryId={importId} onClose={() => setImportId(null)} onImport={(categoryId, names) => {
+        dispatch({type:'IMPORT_ASSETS', payload:{categoryId,names}});
+        setExpandedCategories(prev => new Set(prev).add(categoryId));
+        setImportId(null);
+      }}/>}
     </aside>
   );
 };

@@ -27,6 +27,7 @@ export type AppAction =
   | { type: 'SET_PROFILE'; payload: ProjectProfile }
   | { type: 'ADD_CATEGORY'; payload: { name: string; categoryType: Category['type'] } }
   | { type: 'RENAME_CATEGORY'; payload: { categoryId: string; name: string } }
+  | { type: 'IMPORT_ASSETS'; payload: { categoryId: string; names: string[] } }
   | { type: 'ADD_ASSET'; payload: { categoryId: string; assetName: string } }
   | { type: 'REMOVE_ASSET'; payload: { assetId: string } }
   | { type: 'REORDER_ASSETS'; payload: { categoryId: string; assetIds: string[] } }
@@ -129,13 +130,21 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, activeAssetId: action.payload };
     }
 
+    case 'IMPORT_ASSETS':
     case 'ADD_ASSET': {
-      const { categoryId, assetName } = action.payload;
+      const { categoryId } = action.payload;
       const cat = state.categories.find((c) => c.id === categoryId);
       if (!cat) return state;
-      const newAsset: Asset = {
+      const seen = new Set(state.assets.filter(a => a.categoryId === categoryId).map(a => a.name.trim()));
+      const names = action.type === 'ADD_ASSET' ? [action.payload.assetName] : action.payload.names.map(n => n.trim()).filter(name => {
+        if (!name || seen.has(name)) return false;
+        seen.add(name);
+        return true;
+      });
+      if (!names.length) return state;
+      const added = names.map((name): Asset => ({
         id: genId(),
-        name: assetName,
+        name,
         categoryId,
         items: cat.defaultItems.map((tpl) => ({
           id: genId(),
@@ -144,11 +153,12 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           fromTemplateId: tpl.id,
           images: [],
         })),
-      };
+      }));
       return {
         ...state,
-        assets: [...state.assets, newAsset],
-        activeAssetId: newAsset.id,
+        assets: [...state.assets, ...added],
+        activeCategoryId: categoryId,
+        activeAssetId: added[0].id,
       };
     }
 

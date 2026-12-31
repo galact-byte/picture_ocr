@@ -1,5 +1,6 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+contextBridge.exposeInMainWorld('assetOcr', bytes => ipcRenderer.invoke('assets:ocr', bytes));
 contextBridge.exposeInMainWorld('evidenceUpdater', {
   getState: () => ipcRenderer.invoke('updates:get-state'),
   check: () => ipcRenderer.invoke('updates:check'),

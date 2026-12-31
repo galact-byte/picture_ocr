@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import { expand, fullName } from '../src/utils/assetRows.ts';
+const names = rows => expand(rows, '主机设备').map(fullName);
+assert.deepEqual(names([['资产名称','IP地址'],['网关','10.0.0.1']]), ['网关（10.0.0.1）']);
+assert.deepEqual(names([['设备类型','数量'],['交换机','2'],['合计','2']]), ['交换机1','交换机2']);
+assert.deepEqual(names([['名称','数量'],['','2'],['主机设备1','1']]), ['主机设备2','主机设备3','主机设备1']);
+assert.equal(names([['数量'],['500']]).length,500);
+assert.deepEqual(names([['名称','数量'],['实际名称','1']]),['实际名称']);
+for (const invalid of ['0','-2','1.5','999999999','两台']) assert.throws(() => names([['数量'],[invalid]]));
+console.log('资产明细与数量展开通过');

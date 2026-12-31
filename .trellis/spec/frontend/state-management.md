@@ -1,5 +1,15 @@
 # 状态管理
 
+## 分类资产导入与本机识别
+
+1. 范围：分类行导入仅追加清单，不迁移证据。归档系统不进入可编辑工作台。
+2. 接口：`IMPORT_ASSETS { categoryId, names: string[] }`；桌面 `window.assetOcr(Uint8Array)` → `assets:ocr`；Web `POST /api/control/asset-ocr` 携带 `X-Evidence-Control: 1`。
+3. 契约：图片送本机宿主，桌面返回 Base64 字符串，Web 返回 `{words: string}`。解码 UTF-8 JSON 为 `{text,x,y,w,h}[]`，按坐标重排行列，确认后才分发动作。
+4. 边界：Web 仅本机同源，拒绝非 PNG/JPEG；桌面仅主窗口顶层。单文件不超过 10 MB，展开不超过 2000 项；识别失败不转云端、不写库。
+5. 示例：明细保留原名；数量按前缀编号；同分类同完整名称跳过，其他分类不受影响。
+6. 验证：`node scripts/verify-asset-rows.mjs`；实测 500 项重开、导出重导零新增、粘贴清单图后原检查项图片数不变。
+7. 反例：仅阻止浏览器默认粘贴仍会触发工作台全局监听。导入弹窗应声明 `role=dialog`、`aria-modal=true` 并阻止粘贴冒泡。
+
 > 项目使用 React `useReducer` + Context 管理已打开项目的全局可编辑状态，使用 IndexedDB 持久化；没有 Redux、Zustand、React Query 或后端服务器状态缓存。
 
 ## 状态边界

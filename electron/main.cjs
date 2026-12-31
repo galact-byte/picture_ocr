@@ -294,6 +294,24 @@ function createWindow(recovery = false) {
   return win;
 }
 
+let readingAssetImage = false;
+ipcMain.handle('assets:ocr', async (event, bytes) => {
+  if (!isExpectedRenderer(event.sender) || event.senderFrame !== mainWindow.webContents.mainFrame || readingAssetImage ||
+      !(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 10 * 1024 * 1024) throw new Error('无法识别清单图片。');
+  const script = fs.readFileSync(path.join(path.dirname(indexPath), 'asset-ocr.ps1'), 'utf8');
+  readingAssetImage = true;
+  try {
+    return await new Promise((resolve, reject) => {
+      const fail = () => reject(new Error('本机图片识别失败。'));
+      const child = require('node:child_process').execFile('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64'),
+      ], { windowsHide: true, timeout: 30000, maxBuffer: 4194304 }, (error, output) => error ? fail() : resolve(output.trim()));
+      child.stdin.on('error', fail);
+      child.stdin.end(Buffer.from(bytes).toString('base64') + '\n');
+    });
+  } finally { readingAssetImage = false; }
+});
+
 ipcMain.handle('lan:get-status', (event) => {
   if (!isExpectedRenderer(event.sender)) throw new Error('只有主工作台可查询局域网采集状态。');
   return getLanStatus();
